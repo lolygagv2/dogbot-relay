@@ -601,7 +601,10 @@ def register_tools(mcp: MCPServer) -> None:
     @audited("give_treat")
     async def give_treat(dog_id: str, reason: str = "") -> dict:
         """Dispense one treat now. Subject to the owner's daily cap and hourly limit; the result says
-        how many treats were given today versus the cap, or why it was refused."""
+        how many treats were given today versus the cap, or why it was refused. status "dispensing"
+        means the robot has the command: it confirms the treat on its own within about a minute, and
+        the confirmation is a treat event (get_events type treat) with this command_id. Without that
+        event, say the treat is not confirmed yet, not that it failed."""
         client, user_id = _client("give_treat")
         _check_dog(user_id, dog_id)
         try:
@@ -613,7 +616,8 @@ def register_tools(mcp: MCPServer) -> None:
                 out["treat_daily_cap"] = e.detail.get("cap")
             return out
         guard = res.get("guard") or {}
-        return {"ok": True, "treats_today": guard.get("treats_used"), "treat_daily_cap": guard.get("treat_cap"),
+        return {"ok": True, "status": res.get("status") or ("simulated" if res.get("simulated") else "dispensing"),
+                "treats_today": guard.get("treats_used"), "treat_daily_cap": guard.get("treat_cap"),
                 "delivered": res.get("delivered"), "simulated": res.get("simulated"),
                 "command_id": res.get("command_id")}
 

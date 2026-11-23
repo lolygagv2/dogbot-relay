@@ -533,12 +533,16 @@ def sync_app_daily_limit(user_id: str, message: dict, delay_s: Optional[float] =
         return None
 
 
+# A dispense can run ~60 s (IR confirm / anti-jam), so an unconfirmed treat holds its cap slot this long.
+TREAT_PENDING_WINDOW_S = 180
+
+
 def treats_used_today(dog_id: str) -> tuple[int, str]:
     """(count, local_date) of treats today: robot treat events + in-flight ledger rows."""
     now_local = local_now(dog_id)
     today = now_local.date().isoformat()
     used = count_events(dog_id, "treat", local_date=today)
-    used += count_pending_treat_ledger(dog_id, today, within_seconds=120)
+    used += count_pending_treat_ledger(dog_id, today, within_seconds=TREAT_PENDING_WINDOW_S)
     return used, today
 
 

@@ -651,6 +651,13 @@ async def _deliver(message: dict, guard: dict, target: str, dog_id: Optional[str
            "delivered": True, "simulated": False, "guard": guard}
     if wake_info is not None:
         out["wake"] = wake_info
+    # dispense_treat (2026-11-23): the robot answers only once its IR sensor counted the treat or its
+    # anti-jam routine gave up, which can take up to ~60 s. The caller gets "dispensing" as soon as the
+    # command is out; the late command_result is still logged and stored, and the robot's treat event
+    # (carrying this command_id) is the confirmation. A caller that passes wait_s keeps its wait.
+    if message["command"] == "dispense_treat" and not wait_s:
+        out["status"] = "dispensing"
+        return out
     # Every command is answered within 2000 ms (set_sleep false: 6000 ms); silence -> robot_timeout.
     # Commands whose result arrives when the work is done (listen, take_photo, move, run_trick,
     # smart_plug, ...) keep their caller's longer wait and report timed_out as before.

@@ -834,12 +834,12 @@ def test_r4_wake_not_confirmed_over_the_app_websocket(robot):
 
 
 def test_r4_robot_replies_expired(robot):
-    robot.expire = {"set_mode", "dispense_treat"}
+    robot.expire = {"set_mode", "schedule_sync"}
 
     async def main():
         robot.connect()
         outs = []
-        for cmd, data in (("set_mode", robot_control.sg_mode_command(True, ELSA)), ("dispense_treat", {})):
+        for cmd, data in (("set_mode", robot_control.sg_mode_command(True, ELSA)), ("schedule_sync", {})):
             with pytest.raises(HTTPException) as e:
                 await robot_control.dispatch(ELSA, cmd, data, CONN)
             outs.append(e.value)
@@ -892,7 +892,7 @@ def test_r4_every_command_waits_2000_ms(robot):
         robot.connect()
         t0 = time.monotonic()
         with pytest.raises(HTTPException) as e:
-            await robot_control.dispatch(BEZIK, "dispense_treat", {}, APP)
+            await robot_control.dispatch(BEZIK, "schedule_sync", {}, APP)
         return e.value, time.monotonic() - t0
     err, took = run(main())
     assert err.detail == {"code": "robot_timeout"} and 1.9 <= took <= 2.5
@@ -1018,3 +1018,71 @@ def test_r6_d_matching_report_confirms_an_unapplied_selection(robot):
     assert s["state_version"] == v0 + 2                      # connect (+1), applied (+1)
     assert robot.states()[-1]["selected_dog_applied"] is True
     print(f"R6-d sent={robot.sent} applied={s['selected_dog_applied']} version {v0}->{s['state_version']}")
+
+
+# ---------------------------------------------------------------------------
+# dispense_treat does not wait for the robot (2026-11-23): the robot answers only after its IR sensor
+# counted the treat or its anti-jam routine gave up (up to ~60 s).
+# ---------------------------------------------------------------------------
+
+def test_treat_returns_dispensing_at_once_and_the_late_result_is_still_stored(robot):
+    robot.delay = 3.0   # the robot confirms the treat 3 s later (past the 2 s command budget)
+
+    async def main():
+        robot.connect()
+        t0 = time.monotonic()
+        res = await robot_control.dispatch(BEZIK, "dispense_treat", {}, CONN)
+        took = time.monotonic() - t0
+        assert command_results.get(res["command_id"]) is None    # nothing back yet
+        await asyncio.sleep(3.3)
+        return res, took
+    res, took = run(main())
+    assert took < 0.5
+    assert res["status"] == "dispensing" and res["delivered"] is True and "result" not in res
+    assert robot.commands() == ["dispense_treat"]
+    late = command_results.get(res["command_id"])
+    assert late is not None and late["success"] is True and late["command"] == "dispense_treat"
+
+
+def test_treat_to_a_silent_robot_is_not_a_timeout(robot):
+    robot.respond = False
+
+    async def main():
+        robot.connect()
+        return await robot_control.dispatch(BEZIK, "dispense_treat", {}, APP)
+    res = run(main())
+    assert res["status"] == "dispensing" and robot.commands() == ["dispense_treat"]
+
+
+def test_treat_with_an_explicit_wait_keeps_waiting_for_the_result(robot):
+    async def main():
+        robot.connect()
+        return await robot_control.dispatch(BEZIK, "dispense_treat", {}, CONN, wait_s=5)
+    res = run(main())
+    assert "status" not in res and res["result"]["success"] is True
+
+
+def test_robot_timeout_504_is_a_refusal_for_connector_tools():
+    import httpx
+    from app.services.relay_client import RelayClient, RelayRefusal
+    resp = httpx.Response(504, json={"detail": {"code": "robot_timeout"}})
+    with pytest.raises(RelayRefusal) as e:
+        RelayClient._handle(None, resp)
+    assert e.value.as_result() == {"ok": False, "refused": True, "reason": "robot_timeout"}
+
+
+def test_unconfirmed_treat_holds_its_cap_slot_for_180_s(robot, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app import database
+    from app.services import settings_service
+    assert settings_service.TREAT_PENDING_WINDOW_S == 180
+    today = settings_service.local_now(BEZIK).date().isoformat()
+    now = datetime.now(timezone.utc)
+    for cid, age in (("t-150s", 150), ("t-200s", 200)):
+        database.insert_treat_ledger(cid, BEZIK, "connector:claude", today)
+        with database.db_connection() as conn:
+            conn.execute("UPDATE treat_ledger SET issued_at = ? WHERE command_id = ?",
+                         ((now - timedelta(seconds=age)).isoformat(), cid))
+            conn.commit()
+    used, _ = settings_service.treats_used_today(BEZIK)
+    assert used == 1   # 150 s old still counts; 200 s old has aged out

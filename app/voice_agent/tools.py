@@ -372,7 +372,8 @@ async def _run(ctx: ToolContext, name: str, a: dict) -> dict:
         if name == "give_treat":
             res = await c.command(dog_id, "dispense_treat", {})
             g = res.get("guard") or {}
-            return {"ok": True, "treats_today": g.get("treats_used"), "treat_daily_cap": g.get("treat_cap"),
+            return {"ok": True, "status": res.get("status") or ("simulated" if res.get("simulated") else "dispensing"),
+                    "treats_today": g.get("treats_used"), "treat_daily_cap": g.get("treat_cap"),
                     "simulated": res.get("simulated")}
         if name == "speak":
             res = await c.speak(dog_id, str(a.get("text") or ""))

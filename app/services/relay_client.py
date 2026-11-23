@@ -20,7 +20,7 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-REFUSAL_STATUSES = {403, 404, 409, 422, 429}
+REFUSAL_STATUSES = {403, 404, 409, 422, 429, 504}   # 504 = robot_timeout -> {ok:false, refused, reason}
 
 
 class RelayRefusal(Exception):
