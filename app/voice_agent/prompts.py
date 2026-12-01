@@ -21,6 +21,17 @@ Hard rules:
 BOOT_GREETING_INTENT = """The robot just {event_phrase} and the owner may be nearby. Greet them by the local time of day, mention {dog_name} by name, and summarise yesterday in one or two sentences using ONLY the numbers in the roll-up JSON below (for example barking episodes, longest episode minutes, treats given, missions). If the roll-up is empty or all zeros, just greet and say yesterday was quiet. You may add one light, dry joke. Do not call tools. Local time now: {local_time}. Roll-up for {date}:
 {rollup}"""
 
+# Daily greeting when yesterday had no activity (2026-12-01): recap the dog's most recent active day
+# within GREETING_LOOKBACK_DAYS, with its real timing; never as if it were yesterday.
+RECENT_ACTIVITY_GREETING_INTENT = """The robot just {event_phrase} and the owner may be nearby. Greet them by the local time of day, mention {dog_name} by name, and summarise {dog_name}'s most recent activity in one or two sentences using ONLY the numbers in the roll-up JSON below. Nothing happened yesterday. That activity was on {weekday} {date}, which is {days_ago} days ago: say when it was truthfully (for example "{when}"). Never say or imply it happened yesterday or today. You may add one light, dry joke. Do not call tools. Local time now: {local_time}. Roll-up for {date}:
+{rollup}"""
+
+# The most recent activity is the same day the previous daily greeting already recapped.
+REPEAT_ACTIVITY_GREETING_INTENT = """The robot just {event_phrase} and the owner may be nearby. Greet them by the local time of day and mention {dog_name} by name. Nothing new has happened since your last greeting: {dog_name}'s most recent activity is still {weekday} {date} ({days_ago} days ago), which you already described. Do NOT retell that day. Either say briefly that it has been quiet since then, or give one observation about the trend across the recent active days below, using ONLY the numbers in that JSON. Never say or imply anything happened yesterday or today. Do not repeat your previous greeting's wording: "{previous}". You may add one light, dry joke. Do not call tools. Local time now: {local_time}. Recent active days, newest first:
+{trend}"""
+
+QUIET_STRETCH_GREETING_INTENT = """The robot just {event_phrase} and the owner may be nearby. Greet them by the local time of day, mention {dog_name} by name, and say in one short sentence that it has been a quiet stretch: there is no activity recorded for {dog_name} in the last {lookback_days} days. Do not describe any events or give any numbers other than {lookback_days}. {avoid}You may add one light, dry joke. Do not call tools. Local time now: {local_time}."""
+
 BOOT_GREETING_NO_DOG_INTENT = """The robot just {event_phrase} and the owner may be nearby. Greet them by the local time of day in one or two short sentences. No dog is selected in the app, so do not name any dog and do not summarise any day. You may add one light, dry joke. Do not call tools. Local time now: {local_time}."""
 
 SG_REARM_INTENT = """Silent Guardian just re-armed for {dog_name} (the robot is back on watch). Say so in one short sentence. Do not call tools. Data: {payload}"""

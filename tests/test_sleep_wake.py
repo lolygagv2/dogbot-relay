@@ -1,5 +1,6 @@
 """Robot sleep / wake (2026-11-19; ROBOT-STATE v2): set_sleep (C3), sleep is not a mode, wake-first,
 status, connector tool, wake greeting. Uses the FakeRobot in tests/conftest.py."""
+import datetime as _dt
 import asyncio
 import inspect
 import time
@@ -311,6 +312,9 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_events.tts, "synthesize", synth)
     monkeypatch.setattr(agent_events.tts, "clip_path", lambda cid: cid and tmp_path / "x.mp3")
     (tmp_path / "x.mp3").write_bytes(b"")
+    # the dog had activity yesterday (the unchanged yesterday-recap path)
+    monkeypatch.setattr(agent_events, "activity_dates", lambda dog_id, types, since, before, limit=3:
+                        [(_dt.date.fromisoformat(before) - _dt.timedelta(days=1)).isoformat()])
     monkeypatch.setattr(agent_events, "push_clip", push_clip)
     monkeypatch.setattr(agent_events, "say", lambda user_id, dog_id, text, device_id=None, cache_key=None:
                         push_clip(user_id, dog_id, "boot", "u", device_id=device_id))

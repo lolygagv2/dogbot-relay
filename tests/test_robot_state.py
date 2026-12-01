@@ -1,6 +1,7 @@
 """ROBOT-STATE v2 (2026-11-19): relay-owned robot state, select_dog, C1/C2/C3, no queueing,
 E1 mode_change, E2 robot_state frames, H1/H2, status, greeting. T1..T11 of the contract, run
 against a fake robot (tests/conftest.py FakeRobot) that answers like the contract says."""
+import datetime as _dt
 import asyncio
 import re
 import subprocess
@@ -424,6 +425,9 @@ def test_t8_wake_greeting_names_the_selected_dog(robot, monkeypatch, dog, name):
     monkeypatch.setattr(agent_events, "get_brain", lambda: Brain())
     monkeypatch.setattr(agent_events.tts, "synthesize", synth)
     monkeypatch.setattr(agent_events.tts, "clip_path", lambda cid: cid)
+    # the dog had activity yesterday (the unchanged yesterday-recap path)
+    monkeypatch.setattr(agent_events, "activity_dates", lambda dog_id, types, since, before, limit=3:
+                        [(_dt.date.fromisoformat(before) - _dt.timedelta(days=1)).isoformat()])
     monkeypatch.setattr(agent_events, "push_clip", push_clip)
     for d in (agent_events._greeting_sent, agent_events._prepared):
         d.clear()

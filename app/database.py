@@ -585,6 +585,19 @@ def init_db():
             )
         """)
 
+        # Spoken daily greetings (2026-12-01): which activity day each greeting recapped, so the
+        # next day's greeting can tell it is about to retell the same day (or the same quiet stretch).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS greeting_log (
+                dog_id        TEXT NOT NULL,
+                greeted_on    TEXT NOT NULL,
+                covered_date  TEXT,
+                text          TEXT NOT NULL,
+                sent_at       TEXT NOT NULL
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_greeting_log_dog ON greeting_log(dog_id, greeted_on)")
+
         # Shared settings (app, MCP connector, voice agent). One JSON value per key.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS dog_settings (
@@ -2920,6 +2933,30 @@ def list_events(
     with db_connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_row_to_event(r) for r in rows]
+
+
+def activity_dates(dog_id: str, types: list[str], since_date: str, before_date: str, limit: int = 3) -> list[str]:
+    """The dog's local days in [since_date, before_date) with at least one event of `types`, newest first."""
+    sql = (f"SELECT DISTINCT local_date FROM events WHERE dog_id = ? AND local_date >= ? AND local_date < ? "
+           f"AND type IN ({','.join('?' for _ in types)}) ORDER BY local_date DESC LIMIT ?")
+    with db_connection() as conn:
+        rows = conn.execute(sql, [dog_id, since_date, before_date, *types, int(limit)]).fetchall()
+    return [r[0] for r in rows]
+
+
+def log_greeting(dog_id: str, greeted_on: str, covered_date: Optional[str], text: str) -> None:
+    with db_connection() as conn:
+        conn.execute("INSERT INTO greeting_log (dog_id, greeted_on, covered_date, text, sent_at) VALUES (?, ?, ?, ?, ?)",
+                     (dog_id, greeted_on, covered_date, text, datetime.now(timezone.utc).isoformat()))
+        conn.commit()
+
+
+def last_greeting_before(dog_id: str, day: str) -> Optional[dict]:
+    """The last greeting spoken for the dog on a local day before `day` (None if none)."""
+    with db_connection() as conn:
+        row = conn.execute("SELECT greeted_on, covered_date, text FROM greeting_log WHERE dog_id = ? AND greeted_on < ? "
+                           "ORDER BY sent_at DESC LIMIT 1", (dog_id, day)).fetchone()
+    return {"greeted_on": row[0], "covered_date": row[1], "text": row[2]} if row else None
 
 
 def get_latest_event(dog_id: str, type: str) -> Optional[dict]:

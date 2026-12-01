@@ -6,7 +6,7 @@ the relay sends the hook when that wake's command_result says success, and play_
 within 1000 ms. That is too short to write and record a line, so the greeting is prepared ahead
 (`greeting_prepare`: when the robot goes to sleep, when the selection changes while asleep, when
 the explicit wake is sent, and every PREPARE_EVERY_S for sleeping robots). Same content and
-quiet-hours rule as power-on: the selected dog's name and yesterday's recap, none with no dog
+quiet-hours rule as power-on: the selected dog's name and a recap of its most recent active day (yesterday if it had any), none with no dog
 selected. Not twice: a wake greeting is skipped within GREETING_GAP_S of a power-on greeting sent,
 and the power-on greeting is skipped within GREETING_GAP_S of a wake greeting sent.
 
@@ -20,16 +20,19 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from app.config import get_settings
-from app.database import get_dog_by_id, get_dog_owner, get_user_dogs
+from app.database import (activity_dates, get_dog_by_id, get_dog_owner, get_user_dogs, last_greeting_before,
+                          log_greeting)
 from app.services.relay_client import RelayClient, RelayError, RelayRefusal
 from app.voice_agent import tts
 from app.voice_agent.brain import get_brain
-from app.voice_agent.prompts import BOOT_GREETING_INTENT, BOOT_GREETING_NO_DOG_INTENT, LOW_HOPPER_INTENT, SG_REARM_INTENT
+from app.voice_agent.prompts import (BOOT_GREETING_INTENT, BOOT_GREETING_NO_DOG_INTENT, LOW_HOPPER_INTENT,
+                                     QUIET_STRETCH_GREETING_INTENT, RECENT_ACTIVITY_GREETING_INTENT,
+                                     REPEAT_ACTIVITY_GREETING_INTENT, SG_REARM_INTENT)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,12 @@ GREETING_EVENTS = {"robot_connected", "robot_woke"}
 GREETING_GAP_S = 60          # no wake greeting within 60 s of a power-on greeting sent (and vice versa)
 WAKE_SEND_BUDGET_MS = 1000   # play_tts within 1000 ms of the wake's command_result
 PREPARE_EVERY_S = 300
+# Daily recap (2026-12-01): the greeting recaps the dog's most recent day with real activity, looking
+# back at most GREETING_LOOKBACK_DAYS before today; status / mode_change heartbeats are not activity.
+GREETING_LOOKBACK_DAYS = 14
+ACTIVITY_TYPES = ["bark_episode", "intervention", "treat", "settle", "coach_session", "trick_attempt",
+                  "mission_run", "music"]
+TREND_DAYS = 3
 _seen_ids: "OrderedDict[str, float]" = OrderedDict()
 _last_spoken: dict[tuple[str, str], float] = {}
 _greeting_sent: dict[tuple[str, str], float] = {}   # (device, "boot" | "wake") -> time the play_tts went out
@@ -153,28 +162,107 @@ def _greeting_key(named: Optional[dict], now_local: datetime) -> tuple:
             _part_of_day(now_local))
 
 
-async def _greeting_text(user_id: str, named: Optional[dict], now_local: datetime, phrase: str) -> str:
-    """The greeting: the selected dog's name + yesterday's recap + one light joke; no dog -> neither."""
+def _slim(rollup: dict) -> dict:
+    slim = {k: rollup.get(k) for k in ("date", "counts", "totals", "time_to_settle") if k in rollup}
+    for ep in rollup.get("top_episodes", [])[:1]:
+        slim["longest_episode"] = {"duration_s": ep.get("duration_s"), "bark_count": ep.get("bark_count"),
+                                   "settle_s": ep.get("settle_s")}
+    return slim
+
+
+async def _rollup(client: RelayClient, dog_id: str, day: str) -> dict:
+    try:
+        return await client.get_summary(dog_id, day)
+    except (RelayRefusal, RelayError):
+        return {}
+
+
+def _when(day: date, today: date) -> str:
+    """A truthful spoken phrase for an activity day 2..GREETING_LOOKBACK_DAYS days back."""
+    n = (today - day).days
+    words = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+    if n < 7:
+        return f"{words.get(n, n)} days ago, on {day.strftime('%A')}"
+    return f"last {day.strftime('%A')}" if n < 14 else f"{day.strftime('%A')} {day.day} {day.strftime('%B')}"
+
+
+async def _greeting_text(user_id: str, named: Optional[dict], now_local: datetime,
+                         phrase: str) -> tuple[str, Optional[str]]:
+    """The greeting: the selected dog's name + a recap of its most recent active day + one light joke;
+    no dog -> neither. Returns (text, covered local date or None = a quiet-stretch line / no dog).
+
+    Yesterday active -> yesterday's recap (unchanged). Else the newest active day within
+    GREETING_LOOKBACK_DAYS, with its real date and "days ago"; if the last greeting spoken on an earlier
+    day already recapped that same day, a short 'quiet since' / trend line instead. Nothing in the
+    window -> a quiet-stretch line, worded differently from the previous one."""
     client = RelayClient(actor="agent", user_id=user_id)
     part = _part_of_day(now_local)
-    if named:
-        dog_id, dog_name = named.get("id") or named.get("dog_id"), named.get("name") or "your dog"
-        try:   # the selected dog's yesterday, in the dog's own timezone
-            rollup = await client.get_summary(dog_id, "yesterday")
-        except (RelayRefusal, RelayError):
-            rollup = {}
-        slim = {k: rollup.get(k) for k in ("date", "counts", "totals", "time_to_settle") if k in rollup}
-        for ep in rollup.get("top_episodes", [])[:1]:
-            slim["longest_episode"] = {"duration_s": ep.get("duration_s"), "bark_count": ep.get("bark_count"),
-                                       "settle_s": ep.get("settle_s")}
-        intent = BOOT_GREETING_INTENT.format(event_phrase=phrase, dog_name=dog_name,
-                                             local_time=now_local.strftime("%A %H:%M"),
+    local_time = now_local.strftime("%A %H:%M")
+    if not named:
+        text = await get_brain().speak_event(
+            BOOT_GREETING_NO_DOG_INTENT.format(event_phrase=phrase, local_time=local_time), [])
+        return text or f"Good {part}. I'm back on watch.", None
+
+    dog_id, dog_name = named.get("id") or named.get("dog_id"), named.get("name") or "your dog"
+    today = now_local.date()
+    try:
+        days = activity_dates(dog_id, ACTIVITY_TYPES, (today - timedelta(days=GREETING_LOOKBACK_DAYS)).isoformat(),
+                              today.isoformat(), limit=TREND_DAYS)
+    except Exception as e:   # pragma: no cover
+        logger.warning(f"[AGENT] activity days for {dog_id} unavailable: {e}")
+        days = []
+    try:
+        prev = last_greeting_before(dog_id, today.isoformat())
+    except Exception:   # pragma: no cover
+        prev = None
+    yesterday = (today - timedelta(days=1)).isoformat()
+
+    if days and days[0] == yesterday:   # unchanged: yesterday's roll-up
+        rollup = await _rollup(client, dog_id, "yesterday")
+        slim = _slim(rollup)
+        intent = BOOT_GREETING_INTENT.format(event_phrase=phrase, dog_name=dog_name, local_time=local_time,
                                              date=rollup.get("date", "yesterday"), rollup=slim)
         text = await get_brain().speak_event(intent, [slim])
-        return text or f"Good {part}. I'm back on watch with {dog_name}."
-    text = await get_brain().speak_event(
-        BOOT_GREETING_NO_DOG_INTENT.format(event_phrase=phrase, local_time=now_local.strftime("%A %H:%M")), [])
-    return text or f"Good {part}. I'm back on watch."
+        return text or f"Good {part}. I'm back on watch with {dog_name}.", yesterday
+
+    if not days:   # quiet stretch
+        avoid = (f'Word it differently from your previous greeting: "{prev["text"]}". '
+                 if prev and not prev.get("covered_date") else "")
+        text = await get_brain().speak_event(QUIET_STRETCH_GREETING_INTENT.format(
+            event_phrase=phrase, dog_name=dog_name, lookback_days=GREETING_LOOKBACK_DAYS, avoid=avoid,
+            local_time=local_time), [])
+        fallback = (f"Good {part}. It's been a quiet stretch for {dog_name}.",
+                    f"Good {part}. Still all quiet with {dog_name}.")[today.toordinal() % 2]
+        return text or fallback, None
+
+    last = date.fromisoformat(days[0])
+    fmt = dict(event_phrase=phrase, dog_name=dog_name, local_time=local_time, date=days[0],
+               weekday=last.strftime("%A"), days_ago=(today - last).days)
+    if prev and prev.get("covered_date") == days[0]:   # already recapped: don't retell it
+        trend = []
+        for d in days:
+            slim = _slim(await _rollup(client, dog_id, d))
+            slim["date"], slim["days_ago"] = d, (today - date.fromisoformat(d)).days
+            trend.append(slim)
+        text = await get_brain().speak_event(REPEAT_ACTIVITY_GREETING_INTENT.format(
+            **fmt, previous=prev["text"], trend=trend), trend)
+        return text or f"Good {part}. All quiet with {dog_name} since {fmt['weekday']}.", days[0]
+
+    slim = _slim(await _rollup(client, dog_id, days[0]))
+    slim["date"] = days[0]
+    text = await get_brain().speak_event(RECENT_ACTIVITY_GREETING_INTENT.format(
+        **fmt, when=_when(last, today), rollup=slim), [slim])
+    return text or f"Good {part}. I'm back on watch with {dog_name}.", days[0]
+
+
+def _record_greeting(dog_id: Optional[str], now_local: datetime, covered: Optional[str], text: str) -> None:
+    """Remember which day a spoken greeting recapped (for tomorrow's no-repeat check). Never raises."""
+    if not dog_id:
+        return
+    try:
+        log_greeting(dog_id, now_local.date().isoformat(), covered, text)
+    except Exception as e:   # pragma: no cover
+        logger.warning(f"[AGENT] greeting not logged for {dog_id}: {e}")
 
 
 def _fresh(device_id: str, key: tuple) -> Optional[dict]:
@@ -196,13 +284,13 @@ async def prepare_greeting(user_id: str, device_id: str) -> Optional[dict]:
 
     async def _build() -> Optional[dict]:
         try:
-            text = await _greeting_text(user_id, named, now_local, "woke up from sleep")
+            text, covered = await _greeting_text(user_id, named, now_local, "woke up from sleep")
             clip_id, url = await tts.synthesize(text, cache_key=f"wake_greeting:{device_id}:{text}")
         except Exception as e:
             logger.warning(f"[AGENT] wake greeting for {device_id} not prepared: {e}")
             return None
         old = _prepared.get(device_id)
-        entry = {"key": key, "dog_id": key[0], "text": text, "clip_id": clip_id, "url": url}
+        entry = {"key": key, "dog_id": key[0], "text": text, "clip_id": clip_id, "url": url, "covered": covered}
         _prepared[device_id] = entry
         if old and old["clip_id"] != clip_id:   # canned clips are never swept: drop the replaced one
             try:
@@ -251,6 +339,8 @@ async def wake_greeting(user_id: str, device_id: str, hook: dict) -> dict:
     log(f"[AGENT] robot_woke {device_id}: sending play_tts {ms} ms after the wake result"
         f"{' (not prepared ahead)' if late else ''}")
     out = await push_clip(user_id, entry["dog_id"], entry["clip_id"], entry["url"], device_id=device_id)
+    if out.get("delivered"):
+        _record_greeting(entry["dog_id"], now_local, entry.get("covered"), entry["text"])
     logger.info(f"[AGENT] robot_woke -> {entry['dog_id']}: play_tts {ms} ms after the wake result"
         f"{' (not prepared ahead)' if late else ''}: {entry['text']!r} delivered={out.get('delivered')}")
     return {"event": "robot_woke", "dog_id": entry["dog_id"], "text": entry["text"], "send_ms": ms, **out}
@@ -333,7 +423,7 @@ async def handle(hook: dict) -> dict:
             return {"skipped": "wake_greeting_recent"}
         named = _selected_dog(user_id, device_id)   # re-read: the owner may have switched dogs meanwhile
         dog_id = (named.get("id") or dog_id) if named else None
-        text = await _greeting_text(user_id, named, now_local, "started up")
+        text, covered = await _greeting_text(user_id, named, now_local, "started up")
     elif event == "sg_rearm":
         payload = hook.get("payload") or {}
         if dog_name:
@@ -359,6 +449,8 @@ async def handle(hook: dict) -> dict:
                 return {"skipped": "wake_greeting_recent"}
             _greeting_sent[(greeting_robot, "boot")] = time.time()
         out = await say(user_id, dog_id, text, device_id=device_id or (None if dog_id else robot))
+        if event == "robot_connected" and out.get("delivered"):
+            _record_greeting(dog_id, now_local, covered, text)
     except Exception as e:
         logger.error(f"[AGENT] speech delivery failed: {e}")
         return {"event": event, "text": text, "error": str(e)[:120]}
