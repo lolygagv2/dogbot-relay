@@ -598,6 +598,76 @@ def init_db():
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_greeting_log_dog ON greeting_log(dog_id, greeted_on)")
 
+        # Dog Identity v1 (2026-12-01, contract 1.0). Additive only; every read and write of these
+        # tables is behind DOG_IDENTITY_ENABLED (app/services/dog_identity.py).
+        # photo: every still the relay holds that has a photo_id. `file` is a media-store download
+        # name (data/media) or, for kind = reference, a file under data/photos (never expires).
+        # group_id = evidence_id (treat_evidence) or scan_id (scan_crop): de-duplication key.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS photo (
+                photo_id      TEXT PRIMARY KEY,
+                kind          TEXT NOT NULL,
+                owner_user_id TEXT,
+                device_id     TEXT,
+                group_id      TEXT,
+                photo_index   INTEGER,
+                file          TEXT NOT NULL,
+                event_id      TEXT,
+                offset_ms     INTEGER,
+                light_level   INTEGER,
+                ir_mode       INTEGER,
+                pan_deg       REAL,
+                tilt_deg      REAL,
+                detections    TEXT,
+                source_photo_id TEXT,
+                created_at    TEXT NOT NULL,
+                expires_at    TEXT
+            )
+        """)
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_dedup ON photo(kind, group_id, photo_index) "
+                       "WHERE group_id IS NOT NULL")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_photo_event ON photo(event_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_photo_file ON photo(file)")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS dog_identity (
+                dog_id          TEXT PRIMARY KEY,
+                marks_owner     TEXT NOT NULL DEFAULT '',
+                marks_assistant TEXT NOT NULL DEFAULT '',
+                updated_at      TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS dog_reference_photo (
+                ref_id          TEXT PRIMARY KEY,
+                dog_id          TEXT NOT NULL,
+                photo_id        TEXT NOT NULL,
+                camera          TEXT NOT NULL,
+                ir_mode         INTEGER,
+                added_by        TEXT NOT NULL,
+                owner_confirmed INTEGER NOT NULL,
+                created_at      TEXT NOT NULL
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_dog_reference_photo_dog ON dog_reference_photo(dog_id)")
+        # Append-only: no UPDATE or DELETE path exists for this table.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS treat_attribution (
+                attribution_id  TEXT PRIMARY KEY,
+                event_id        TEXT NOT NULL,
+                outcome         TEXT NOT NULL,
+                eaten_by_dog_id TEXT,
+                confidence      REAL NOT NULL,
+                source          TEXT NOT NULL,
+                client_name     TEXT,
+                client_id       TEXT,
+                photo_index     INTEGER,
+                note            TEXT,
+                created_at      TEXT NOT NULL
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_treat_attribution_event ON treat_attribution(event_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_treat_attribution_eaten ON treat_attribution(eaten_by_dog_id)")
+
         # Shared settings (app, MCP connector, voice agent). One JSON value per key.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS dog_settings (

@@ -156,6 +156,36 @@ def _status_fields(message: dict) -> dict:
     return out
 
 
+def _identity_on() -> bool:
+    from app.services import dog_identity
+    return dog_identity.enabled()
+
+
+async def _handle_photo_upload(device_id: str, message: dict, websocket) -> None:
+    """photo_upload (Dog Identity v1): store / de-duplicate / link one still, then ack on the same socket."""
+    from app.services import dog_identity
+    manager = get_connection_manager()
+    try:
+        res = await asyncio.get_running_loop().run_in_executor(
+            None, dog_identity.store_photo_upload, device_id, manager.get_device_owner(device_id), message)
+    except Exception as e:  # never break the robot loop over a still
+        logger.error(f"[IDENTITY] photo_upload from {device_id} failed: {e}")
+        res = {"ok": False, "error": "internal_error"}
+    if not res.get("ok"):
+        logger.warning(f"[IDENTITY] photo_upload from {device_id} rejected: {res.get('error')} "
+                       f"kind={message.get('kind')} index={message.get('index')}")
+    ack = {"type": "photo_upload_ack", "kind": message.get("kind"), "index": message.get("index"),
+           "ok": bool(res.get("ok")), "photo_id": res.get("photo_id"), "duplicate": bool(res.get("duplicate"))}
+    ack["scan_id" if message.get("kind") == "scan_crop" else "evidence_id"] = \
+        message.get("scan_id") if message.get("kind") == "scan_crop" else message.get("evidence_id")
+    if res.get("error"):
+        ack["error"] = res["error"]
+    try:
+        await websocket.send_json(ack)
+    except Exception as e:  # pragma: no cover
+        logger.debug(f"[IDENTITY] ack to {device_id} not sent: {e}")
+
+
 async def _handle_robot_command_result(device_id: str, message: dict) -> None:
     """A robot command_result (or photo_ready, turned into one): resolve waiters, apply it to the
     robot state (C1 / C2 / C3) and forward it to the owner's apps."""
@@ -1213,6 +1243,10 @@ async def websocket_device_endpoint(
                 await _handle_robot_command_result(device_id, message)
                 continue
 
+            if msg_type == "photo_upload" and _identity_on():   # Dog Identity v1 (C4 / C7)
+                await _handle_photo_upload(device_id, message, websocket)
+                continue
+
             if msg_type == "activity_event":
                 owner_id = manager.get_device_owner(device_id)
                 if not owner_id:
@@ -2132,6 +2166,10 @@ async def websocket_generic_endpoint(
 
                 if msg_type in ("command_result", "photo_ready"):
                     await _handle_robot_command_result(identifier, message)
+                    continue
+
+                if msg_type == "photo_upload" and _identity_on():   # Dog Identity v1 (C4 / C7)
+                    await _handle_photo_upload(identifier, message, websocket)
                     continue
 
                 # Handle video_ready from robot (may contain large base64 payload)

@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from app.auth import Actor, check_dog_access, resolve_actor
 from app.config import get_settings
@@ -77,6 +77,30 @@ async def revoke_connector(dog_id: str, client_id: str, actor: Actor = Depends(r
     n = oauth_db.revoke_client_for_user(client_id, actor.user_id)
     logger.info(f"[AI] {actor.label} revoked connector {client_id}: {n} token(s)")
     return {"client_id": client_id, "revoked": n}
+
+
+@router.put("/api/dogs/{dog_id}/ai/connectors/{client_id}/scopes")
+async def set_connector_scopes(dog_id: str, client_id: str, body: dict = Body(...),
+                               actor: Actor = Depends(resolve_actor)):
+    """Dog Identity v1 (Morgan option A, 2026-12-01): the Connected AI screen writes an assistant's scope
+    list, e.g. to turn the `identity` scope on. Body {"scopes": [...]}: the full list wanted. `read` is
+    always kept. Answers with the assistant entry as GET .../ai/connectors lists it."""
+    from app.mcp_server.authz import ALL_SCOPES, IDENTITY_SCOPE, normalize_scopes
+    from app.services import dog_identity
+    dog_identity.require_enabled()
+    _owner_or_caretaker(actor, dog_id)
+    scopes = body.get("scopes")
+    if not isinstance(scopes, list) or not all(isinstance(x, str) for x in scopes):
+        raise HTTPException(status_code=422, detail={"code": "invalid_scopes"})
+    unknown = [x for x in scopes if x not in ALL_SCOPES and x != IDENTITY_SCOPE]
+    if unknown:
+        raise HTTPException(status_code=422, detail={"code": "unknown_scope", "scopes": unknown})
+    current = next((a for a in oauth_db.list_connectors_for_user(actor.user_id) if a["client_id"] == client_id), None)
+    if not current:
+        raise HTTPException(status_code=404, detail={"code": "connector_not_found"})
+    n = oauth_db.set_scopes_for_client_user(client_id, actor.user_id, normalize_scopes(scopes, allow_identity=True))
+    logger.info(f"[AI] {actor.label} set scopes of {client_id} to {scopes} ({n} token(s))")
+    return next(a for a in oauth_db.list_connectors_for_user(actor.user_id) if a["client_id"] == client_id)
 
 
 @router.post("/api/dogs/{dog_id}/ai/revoke_all")

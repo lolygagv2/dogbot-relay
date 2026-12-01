@@ -49,6 +49,11 @@ ALLOWED_ORIGINS = [
     "http://127.0.0.1:*", "http://localhost:*",
 ]
 
+from app.services import dog_identity as _di
+if _di.enabled():   # Dog Identity v1: the C10 paragraph, appended exactly (flag on only)
+    from app.mcp_server.identity_tools import INSTRUCTIONS_PARAGRAPH
+    INSTRUCTIONS = INSTRUCTIONS + "\n\n" + INSTRUCTIONS_PARAGRAPH
+
 mcp = MCPServer(
     name="WIM-Z",
     title="WIM-Z dog robot",

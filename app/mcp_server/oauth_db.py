@@ -380,6 +380,17 @@ def list_connectors_for_user(user_id: str) -> list[dict]:
     return out
 
 
+def set_scopes_for_client_user(client_id: str, user_id: str, scopes: list[str]) -> int:
+    """Dog Identity v1 (option A, 2026-12-01): the owner changes an assistant's scopes in the app. Rewrites
+    the scopes of that assistant's live tokens (access + refresh) for this user; the next call uses them."""
+    with db_connection() as conn:
+        cur = conn.execute(
+            "UPDATE oauth_tokens SET scopes = ? WHERE client_id = ? AND user_id = ? AND revoked_at IS NULL "
+            "AND expires_at > ?", (" ".join(scopes), client_id, user_id, time.time()))
+        conn.commit()
+        return cur.rowcount
+
+
 def revoke_client_for_user(client_id: str, user_id: str) -> int:
     with db_connection() as conn:
         cur = conn.execute(

@@ -115,6 +115,10 @@ class Settings(BaseSettings):
     agent_audio_ttl_seconds: int = 900
     agent_boot_greeting_delay_seconds: int = 20
 
+    # Dog Identity v1 (contract 1.0, 2026-12-01). Off (0) = every existing endpoint, tool and payload
+    # returns exactly what it returned before; new tools unlisted, new app endpoints feature_disabled.
+    dog_identity_enabled: bool = False
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

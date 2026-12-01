@@ -2,7 +2,7 @@
 
 **Shared data contract for the Edge (robot), App, and Relay components.**
 
-Version: 0.3 (draft)
+Version: 0.4 (draft)
 Owner: Morgan Hill (morgan@wimzai.com)
 Status: Authoritative source of truth for the data schema and data flow. All three component instances build against this file. Do not diverge from it without bumping the version and updating the changelog at the bottom.
 
@@ -457,8 +457,38 @@ corpus/       ML-ready datasets: vision (COCO/YOLO) + behavioral (Parquet)
 
 ---
 
+## 12. Dog Identity v1 additions (v0.4, contract 1.0, 2026-12-01)
+
+All additive. Defined in full by the Dog Identity v1 shared contract (identical in the ROBOT, RELAY and APP briefs); this section records the names. Relay-side everything is behind `DOG_IDENTITY_ENABLED` (default 0); robot-side behind `dog_identity_enabled` (default false).
+
+**Relay tables (new):**
+
+- `photo`: every still the relay holds with an id. `photo_id` (UUIDv7, PK), `kind` (`treat_evidence` | `event_still` | `snapshot` | `scan_crop` | `reference`), `owner_user_id`, `device_id`, `group_id` (= evidence_id or scan_id), `photo_index`, `file`, `event_id` (linked treat event), `offset_ms`, `light_level`, `ir_mode`, `pan_deg`, `tilt_deg`, `detections` (JSON), `source_photo_id`, `created_at`, `expires_at`. Unique on (`kind`, `group_id`, `photo_index`). Retention: treat_evidence 7 days; event_still, snapshot, scan_crop 24 hours; reference never (a copy, so it outlives its source); unlinked treat_evidence deleted after 24 hours.
+- `dog_identity`: `dog_id` (PK), `marks_owner` (app only, <= 500 chars), `marks_assistant` (connector only, <= 500 chars), `updated_at`.
+- `dog_reference_photo`: `ref_id` (UUIDv7, PK), `dog_id`, `photo_id`, `camera` (`phone` | `robot`), `ir_mode`, `added_by` (`owner` | `assistant:<client name>`), `owner_confirmed`, `created_at`. At most 6 per dog.
+- `treat_attribution` (append-only): `attribution_id` (UUIDv7, PK), `event_id`, `outcome` (`eaten` | `eaten_unknown_dog` | `not_eaten` | `cant_tell`), `eaten_by_dog_id`, `confidence` (0-1; owner rows 1.0), `source` (`assistant` | `owner`), `client_name`, `client_id` (relay addition: the per-assistant daily limit key), `photo_index`, `note` (<= 200 chars), `created_at`. Never rewrites the treat event's `dog_id` or `id_method`. Chosen row: newest owner row, else newest assistant row with confidence >= 0.80. `effective_dog_id` (computed): eaten -> eaten_by_dog_id; eaten_unknown_dog / not_eaten -> null; cant_tell / none -> intended_for_dog_id.
+
+**Event types (new; robot emits, relay stores, never counted in day totals):**
+
+| event_type     | meaning                                   | data example |
+|----------------|-------------------------------------------|--------------|
+| `dog_override` | temporary active-dog override set / ended | `{"action":"set","override_id":"...","expires_at":"2026-12-01T20:40:00.000Z","minutes":60,"set_by":"assistant:Claude","reason":"...","cleared_by":null,"id_method":"explicit"}` |
+| `dog_scan`     | one camera sweep for dogs                 | `{"scan_id":"...","n_detections":2,"positions":7,"partial":false,"duration_ms":8200,"source":"connector","command_id":"...","id_method":"explicit"}` |
+| `name_call`    | the dog was called by name                | `{"voice":"owner_recording","source":"connector","command_id":"...","id_method":"explicit"}` |
+
+`dog_override.data.action` is `set` | `cleared` | `expired`; `cleared_by` is null unless cleared, then `assistant:<client name>` | `owner_app` | `dog_selected` | `replaced`.
+
+**`id_method` (event data):** one new value, `override` (stamped instead of `session` / `owner_selected` while an override is active). Note: this is the per-event `data.id_method` (values `qr`, `session`, `owner_selected`, `explicit`, `override`), not the `dog.id_method` column in section 4.
+
+**Treat event field (new):** `data.evidence_id` (UUIDv7 made by the robot at beam confirm; also on each of that treat's 3 evidence stills; the relay links stills to the event by it).
+
+**Relay read fields on treat events (computed, not stored):** `intended_for_dog_id`, `eaten_outcome`, `eaten_by_dog_id`, `eaten_confidence`, `eaten_source`, `effective_dog_id`, `photo_count`. Day summary adds `totals.treats_intended` and `totals.treats_reviewed`; `totals.treats` counts by `effective_dog_id`.
+
+---
+
 ## Changelog
 
+- **0.4** Additive-only (Dog Identity v1, contract 1.0, 2026-12-01). Section 12: relay tables `photo`, `dog_identity`, `dog_reference_photo`, `treat_attribution`; event types `dog_override`, `dog_scan`, `name_call`; event `data.id_method` value `override`; treat event field `data.evidence_id`. Edge `schema_meta.schema_version` stays 0.3: no edge table or column changed. No existing tables or columns changed.
 - **0.3** Additive-only. Added `color` and `treats_per_reward` (both app-authoritative, robot-consumed) to `dog`. Clarified that ArUco markers are represented via the existing `qr_code_id` / `id_method='qr'` — the fleet's physical markers are ArUco but are called "QR" everywhere; no separate identity fields added. No existing tables or columns changed.
 - **0.2** Additive-only. Added `session_report` table (Relay-generated per-session natural-language summary, with `input_hash` idempotency guard) and two columns on `dispense_log` (`dispensed_confirmed`, `confirm_latency_ms`) for IR-through-beam dispense confirmation. No existing tables or columns changed.
 - **0.1** Initial draft. Core schema, event taxonomy, closed-loop model, local-first sync and consent design.

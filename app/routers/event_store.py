@@ -98,19 +98,28 @@ async def get_dog_events(
     actor: Actor = Depends(resolve_actor),
 ):
     check_dog_access(actor, dog_id)
+    from app.services import dog_identity
+    identity = dog_identity.enabled()
+    known = (*EVENT_TYPES, *dog_identity.IDENTITY_EVENT_TYPES) if identity else EVENT_TYPES
     types = [t.strip() for t in type.split(",") if t.strip()] if type else None
     if types:
-        bad = [t for t in types if t not in EVENT_TYPES]
+        bad = [t for t in types if t not in known]
         if bad:
             raise HTTPException(status_code=422, detail={"code": "unknown_type", "types": bad})
     else:
-        types = [t for t in EVENT_TYPES if t not in ("status", "mode_change")]
+        types = [t for t in known if t not in ("status", "mode_change")]
     for name, val in (("since", since), ("until", until)):
         if val and event_store.normalize_ts(val) is None:
             raise HTTPException(status_code=422, detail={"code": "bad_timestamp", "field": name})
     since_n = event_store.normalize_ts(since).isoformat() if since else None
     until_n = event_store.normalize_ts(until).isoformat() if until else None
     rows = list_events(dog_id, since=since_n, until=until_n, types=types, limit=limit, order=order)
+    if identity and "treat" in types:
+        # C5: a treat is listed for this dog when intended for it OR credited to it after review
+        rows += dog_identity.treats_credited_to(dog_id, since=since_n, until=until_n)
+        rows.sort(key=lambda r: r["ts"], reverse=(order != "asc"))
+        rows = rows[:limit]
+        dog_identity.annotate_treats(rows)
     for r in rows:
         r.pop("user_id", None)
         r.pop("local_date", None)
@@ -178,20 +187,55 @@ async def get_dog_status(dog_id: str, actor: Actor = Depends(resolve_actor)):
         # replay data only here (ROBOT-STATE v2, section 8); null unless this dog's replay is loaded
         "replay": {"active": replay_active, "virtual_mode": replay_mode, "virtual_time": replay_vt,
                    "date": replay_date},
+        **_identity_status(status_device, last),
     }
+
+
+def _identity_status(device_id, last) -> dict:
+    """Dog Identity v1 (C3 / C14): the 7 override fields (a mirror of what the robot last reported) and
+    dog_identity_enabled. Nothing at all while DOG_IDENTITY_ENABLED is 0."""
+    from app.services import dog_identity
+    if not dog_identity.enabled():
+        return {}
+    return {**dog_identity.override_status(device_id, last),
+            "dog_identity_enabled": dog_identity.robot_identity_enabled(last)}
 
 
 # ---- PHOTO ACCESS (amendment 2026-11-06): stills attached to events, never video ----
 
 @router.get("/api/dogs/{dog_id}/events/{event_id}/photo")
-async def get_event_photo(dog_id: str, event_id: str, actor: Actor = Depends(resolve_actor)):
-    """The still attached to an event (treat, bark_episode, intervention). App, connector, agent, admin."""
+async def get_event_photo(dog_id: str, event_id: str, index: Optional[int] = Query(default=None),
+                          actor: Actor = Depends(resolve_actor)):
+    """The still attached to an event (treat, bark_episode, intervention). App, connector, agent, admin.
+    Dog Identity v1 (flag on): for a treat with evidence stills, `index` 0/1/2 picks the still taken 0, 2
+    or 5 s after the treat (default 1; if absent, the lowest that exists); a given index that does not
+    exist -> no_such_photo. A treat without evidence stills behaves as before."""
+    from app.services import dog_identity
     if actor.kind == "robot":
         raise HTTPException(status_code=403, detail={"code": "robot_not_allowed"})
     check_dog_access(actor, dog_id)
     ev = get_event(event_id)
-    if not ev or ev["dog_id"] != dog_id:
+    identity = dog_identity.enabled()
+    if identity and ev and ev["dog_id"] != dog_id and ev["type"] == "treat" and \
+            dog_identity.event_for_user(event_id, actor.user_id or "") and actor.kind != "admin":
+        pass   # a treat credited to this dog after review is readable from this dog too
+    elif not ev or ev["dog_id"] != dog_id:
         raise HTTPException(status_code=404, detail={"code": "event_not_found"})
+    if identity and ev["type"] == "treat":
+        stills = dog_identity.evidence_stills(event_id)
+        if stills:
+            pick = next((p for p in stills if p["photo_index"] == (1 if index is None else index)), None)
+            if pick is None and index is not None:
+                raise HTTPException(status_code=404, detail={"code": "no_such_photo", "refused": True,
+                                                             "reason": "no_such_photo"})
+            pick = pick or stills[0]
+            raw = dog_identity.photo_bytes(pick)
+            if raw is None:
+                raise HTTPException(status_code=410, detail={"code": "photo_expired"})
+            from fastapi.responses import Response
+            return Response(content=raw, media_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=300", "X-Event-Id": event_id,
+                                     "X-Photo-Index": str(pick["photo_index"]), "X-Photo-Id": pick["photo_id"]})
     name = media_files.filename_from_url(ev["data"].get("image_url"))
     if not name:
         raise HTTPException(status_code=404, detail={"code": "no_photo_for_event"})

@@ -36,7 +36,9 @@ WAKE_TIMEOUT_S = 6.0   # set_sleep {asleep: false} is confirmed within 6000 ms (
 NO_WAKE_COMMANDS = {"set_sleep", "select_dog", "download_song",
                     # 2026-11-20: the app re-sends these when it is reopened; they reach a sleeping
                     # robot as they are, so opening the app does not wake it.
-                    "sg_config", "reload_dogs"}
+                    "sg_config", "reload_dogs",
+                    # Dog Identity v1: an override is like a dog selection; it never wakes the robot
+                    "set_dog_override", "clear_dog_override"}
 # smart_plug wakes the robot except for the app's status check on reopen.
 NO_WAKE_ACTIONS = {"smart_plug": {"status"}}
 DRIVE_COMMANDS = {"motor", "servo", "pan_tilt"}

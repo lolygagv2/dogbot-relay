@@ -496,6 +496,8 @@ class EventIn(BaseModel):
         "treat", "music", "mission_run", "status", "mode_change",
         "coach_session", "trick_attempt",
         "smart_plug", "ultrasonic",
+        # Dog Identity v1 (2026-12-01): accepted only while DOG_IDENTITY_ENABLED=1 (validate_event)
+        "dog_override", "dog_scan", "name_call",
     ]
     # departure / arrival: still accepted from older robots and stored, but since 2026-11-18 they
     # trigger nothing, are not rolled up and have no notify rules.

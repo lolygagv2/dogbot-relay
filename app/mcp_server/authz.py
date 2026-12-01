@@ -36,6 +36,11 @@ SCOPE_LABELS = {
     "listen": "Ask WIM-Z to listen for up to 15 seconds and hear the recording",
     "ultrasonic": "Play an ultrasonic tone through WIM-Z when you ask (up to 5 seconds)",
 }
+# Dog Identity v1 (2026-12-01): the `identity` scope is never offered on the consent screen or at
+# registration (it is not in ALL_SCOPES). The owner turns it on per assistant in the app
+# (PUT /api/dogs/{dog_id}/ai/connectors/{client_id}/scopes); tokens then carry it through refreshes.
+IDENTITY_SCOPE = "identity"
+SCOPE_LABELS_IDENTITY = "Record which dog ate a treat, keep notes and reference photos of your dogs, and switch the active dog for a while"
 # Off by default on the consent screen even when requested (PHOTO ACCESS 2026-11-06).
 OPT_IN_SCOPES = {"photos", "camera", "listen", "ultrasonic"}
 TOOL_SCOPES = {
@@ -48,13 +53,22 @@ TOOL_SCOPES = {
     "get_schedule": "missions", "schedule_mission": "missions", "cancel_mission": "missions",
     "give_treat": "physical", "go_to": "physical", "move": "physical", "speak": "physical", "look": "physical",
     "get_event_photo": "photos", "take_photo": "camera", "listen": "listen", "play_ultrasonic": "ultrasonic",
+    # Dog Identity v1 (C10); only listed while DOG_IDENTITY_ENABLED=1
+    "get_dog_identity": "photos", "set_dog_marks": IDENTITY_SCOPE, "save_reference_photo": IDENTITY_SCOPE,
+    "get_unreviewed_treats": "read", "get_treat_evidence": "photos", "set_treat_attribution": IDENTITY_SCOPE,
+    "set_dog_override": "settings", "clear_dog_override": "settings", "scan_for_dogs": "camera",
+    "look_at": "physical", "call_dog": "physical",
 }
+# scan_for_dogs needs camera "plus whatever look needs" (physical): checked in the tool.
+EXTRA_TOOL_SCOPES = {"scan_for_dogs": ("physical",)}
 
 
-def normalize_scopes(scopes: list[str]) -> list[str]:
+def normalize_scopes(scopes: list[str], allow_identity: bool = False) -> list[str]:
+    """Known scopes, read first. `identity` survives only where allow_identity (minting / refreshing a
+    grant the owner already widened in the app), never from an authorization request."""
     out = ["read"]
     for sc in scopes:
-        if sc in ALL_SCOPES and sc not in out:
+        if (sc in ALL_SCOPES or (allow_identity and sc == IDENTITY_SCOPE)) and sc not in out:
             out.append(sc)
     return out
 
@@ -68,8 +82,21 @@ def current_token() -> AccessToken:
 
 def require_scope(tool_name: str) -> AccessToken:
     token = current_token()
+    for extra in EXTRA_TOOL_SCOPES.get(tool_name, ()):
+        if extra not in token.scopes:
+            label = SCOPE_LABELS.get(extra, extra)
+            raise ToolError(
+                f"This assistant was not granted the '{extra}' permission for WIM-Z "
+                f"({label}). Re-connect WIM-Z and tick '{label}' on the consent screen."
+            )
     needed = TOOL_SCOPES.get(tool_name, "read")
     if needed not in token.scopes and needed != "read":
+        if needed == IDENTITY_SCOPE:
+            raise ToolError(
+                f"This assistant was not granted the 'identity' permission for WIM-Z "
+                f"({SCOPE_LABELS_IDENTITY}). The owner can turn it on for this assistant in the WIM-Z app, "
+                f"under Connected AI."
+            )
         label = SCOPE_LABELS.get(needed, needed)
         raise ToolError(
             f"This assistant was not granted the '{needed}' permission for WIM-Z "

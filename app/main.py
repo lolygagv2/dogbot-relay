@@ -10,6 +10,7 @@ from app.models import HealthResponse
 from app.routers import activity, auth, device, dogs, events, media, metrics, music, push, releases, schedule, sync, turn, user, voice_commands, websocket
 from app.routers import ai, dog_settings, event_store, mission_drafts, replay, robot_control  # Dec 9 demo build (2026-11-06)
 from app.routers import robot_state as robot_state_routes  # ROBOT-STATE v2 (2026-11-19)
+from app.routers import dog_identity as dog_identity_routes  # Dog Identity v1 (2026-12-01), flag DOG_IDENTITY_ENABLED
 
 # Configure logging
 logging.basicConfig(
@@ -62,6 +63,7 @@ app.include_router(replay.router)
 app.include_router(mission_drafts.router)
 app.include_router(ai.router)
 app.include_router(robot_state_routes.router)
+app.include_router(dog_identity_routes.router)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["Health"])
@@ -143,6 +145,20 @@ def _run_retention_cleanup():
     delete_old_notify_log(days=30)
 
 
+async def _photo_expiry_loop():
+    """Dog Identity v1: hourly expiry of photos (every kind but reference; unlinked treat stills after
+    24 h). Does nothing while DOG_IDENTITY_ENABLED is 0."""
+    import asyncio
+    from app.services import dog_identity
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            if dog_identity.enabled():
+                dog_identity.expire_photos()
+        except Exception as e:
+            logger.error(f"Photo expiry failed: {e}")
+
+
 async def _daily_cleanup_loop():
     """Run retention cleanup every 24h — the server restarts rarely, so
     startup-only pruning let tables grow unbounded between deploys."""
@@ -165,6 +181,7 @@ async def startup_event():
 
     _run_retention_cleanup()
     app.state.cleanup_task = asyncio.create_task(_daily_cleanup_loop())
+    app.state.photo_expiry_task = asyncio.create_task(_photo_expiry_loop())
 
     # Relay contract fix 2026-07-12: collapse any same-name duplicate dog rows
     # that predate honoring the client-supplied id. Dry-run to log the plan,

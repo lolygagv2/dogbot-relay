@@ -87,6 +87,8 @@ def _clean_media(data: dict) -> dict:
     for key in ("image_url", "clip_url"):
         v = data.get(key)
         if v is not None and not (isinstance(v, str) and v.startswith(MEDIA_PREFIX) and len(v) < 512):
+            # 2026-12-01 (S0.1): say what was dropped, so a robot sending another URL form is visible
+            logger.warning(f"[EVENTS] dropped data.{key}: not a {MEDIA_PREFIX}<file> value: {str(v)[:200]!r}")
             data.pop(key, None)
     return data
 
@@ -108,7 +110,8 @@ def log_rejected(device_id: Optional[str], raw: Any, reason: str) -> None:
 def validate_event(ev: dict) -> tuple[Optional[dict], Optional[str]]:
     """Return (normalised_event, None) or (None, reason)."""
     etype = ev.get("type")
-    if etype not in EVENT_TYPES:
+    from app.services import dog_identity
+    if etype not in EVENT_TYPES and not (etype in dog_identity.IDENTITY_EVENT_TYPES and dog_identity.enabled()):
         return None, f"unknown type {etype!r}"
     event_id = str(ev.get("event_id") or "").strip()
     if not event_id or len(event_id) > 128:
@@ -397,6 +400,12 @@ async def _ingest_one(ev: dict, *, device_id: str, user_id: Optional[str], sourc
 
     if ev["type"] == "treat" and ev["data"].get("command_id"):
         link_treat_ledger(str(ev["data"]["command_id"]), ev["event_id"])
+    from app.services import dog_identity
+    if dog_identity.enabled():
+        if ev["type"] == "treat" and ev["data"].get("evidence_id"):
+            dog_identity.link_treat_event(ev["event_id"], ev["data"]["evidence_id"])   # stills that came first
+        elif ev["type"] == "dog_override":
+            dog_identity.on_dog_override_event(device_id, ev)
     if ev["type"] == "treat" and ev["data"].get("image_url"):
         # PHOTO ACCESS: treat stills are kept 7 days (other stills 24h)
         from app.services import media_files
@@ -725,7 +734,9 @@ def cue_rates(cues: int, successes: int) -> dict:
 def compute_daily_summary(dog_id: str, date_str: str) -> dict:
     tz = settings_service.get_timezone(dog_id)
     rows = list_events(dog_id, local_date=date_str, limit=20000, order="asc")
-    rows = [r for r in rows if r["type"] not in NOT_ROLLED_UP]
+    from app.services import dog_identity
+    # dog_override / dog_scan / name_call (Dog Identity v1) are counted in no day-summary total
+    rows = [r for r in rows if r["type"] not in NOT_ROLLED_UP and r["type"] not in dog_identity.IDENTITY_EVENT_TYPES]
 
     counts = {t: 0 for t in EVENT_TYPES if t not in NOT_ROLLED_UP}
     totals: dict[str, Any] = {
@@ -837,6 +848,8 @@ def compute_daily_summary(dog_id: str, date_str: str) -> dict:
     totals.update(cue_rates(totals["cues"], totals["cue_successes"]))
     for k in ("bark_s", "pacing_s", "music_s"):
         totals[k] = round(totals[k])
+    if dog_identity.enabled():
+        _identity_treat_totals(dog_id, date_str, rows, totals)
 
     return {
         "dog_id": dog_id, "date": date_str, "tz": str(tz.key),
@@ -849,9 +862,24 @@ def compute_daily_summary(dog_id: str, date_str: str) -> dict:
     }
 
 
+def _identity_treat_totals(dog_id: str, date_str: str, rows: list[dict], totals: dict) -> None:
+    """Dog Identity v1 (C5): treats = the day's treats credited to this dog after review (effective_dog_id),
+    treats_intended = the treats the robot meant for it, treats_reviewed = listed treats with a chosen row."""
+    from app.services import dog_identity
+    own = dog_identity.annotate_treats([dict(r) for r in rows if r["type"] == "treat"])
+    other = dog_identity.annotate_treats(dog_identity.treats_credited_to(dog_id, local_date=date_str))
+    n = lambda r: int((r.get("data") or {}).get("count", 1) or 1)
+    totals["treats"] = sum(n(r) for r in own + other if r["effective_dog_id"] == dog_id)
+    totals["treats_intended"] = sum(n(r) for r in own)
+    totals["treats_reviewed"] = sum(1 for r in own + other if r["eaten_source"] is not None)
+
+
 def get_summary(dog_id: str, date_str: str, refresh: bool = False) -> dict:
+    from app.services import dog_identity
     row = None if refresh else get_daily_summary_row(dog_id, date_str)
-    if row and not row["dirty"] and not row["summary"].get("mode_running"):
+    # a cached roll-up made with the Dog Identity flag in the other position is recomputed
+    flag_matches = row is not None and ("treats_intended" in row["summary"].get("totals", {})) == dog_identity.enabled()
+    if row and flag_matches and not row["dirty"] and not row["summary"].get("mode_running"):
         return row["summary"]
     summary = compute_daily_summary(dog_id, date_str)
     upsert_daily_summary(dog_id, date_str, summary["tz"], summary, summary["event_count"],

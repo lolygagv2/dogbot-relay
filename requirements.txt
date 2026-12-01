@@ -11,3 +11,4 @@ boto3>=1.28.0
 anthropic>=2.6.0  # session reports (lazy-imported) + voice agent (app/voice_agent)
 mcp>=2.3.0  # MCP server + OAuth 2.1 AS (app/mcp_server, run_mcp.py)
 # dev only: pytest>=8
+pillow>=11.0

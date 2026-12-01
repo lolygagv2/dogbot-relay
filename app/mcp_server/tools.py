@@ -37,6 +37,8 @@ from app.services.robot_control import (LOOK_ACTIONS, LOOK_WAIT_S, ULTRASONIC_ST
                                         look_tool_result, ultrasonic_tool_result)
 from app.services import schedule_tools, settings_tools
 from app.services.event_store import cue_rates as event_store_rates
+from app.services import dog_identity as _di
+from app.mcp_server.identity_tools import described as _described, register_identity_tools
 
 
 class TreatWindowArg(TypedDict):
@@ -114,7 +116,15 @@ def register_tools(mcp: MCPServer) -> None:
             })
         return {"dogs": out}
 
-    @mcp.tool(name="get_day_summary", annotations=READ)
+    _identity = _di.enabled()   # Dog Identity v1: with the flag at 0 every tool below is exactly as before
+
+    @mcp.tool(name="get_day_summary", annotations=READ,
+              description=_described("get_day_summary", """Daily roll-up for one dog: counts per event type, totals (bark seconds, treats vs cap,
+        music, sg_s = time on guard (seconds in Silent Guardian), coach_s, and coaching: cues = trick cues given, cue_successes,
+        success_rate 0-1 and success_pct, cues_by_trick = per-trick {cues, successes}), time-to-settle
+        stats and the top 3 bark episodes. coach_s is the day's Coach sessions when the robot
+        reports them, otherwise time in Coach mode.
+        date: YYYY-MM-DD, "today" or "yesterday" (in the dog's timezone)."""))
     @audited("get_day_summary")
     async def get_day_summary(dog_id: str, date: str = "today") -> dict:
         """Daily roll-up for one dog: counts per event type, totals (bark seconds, treats vs cap,
@@ -133,7 +143,13 @@ def register_tools(mcp: MCPServer) -> None:
             ep.pop("image_url", None)
         return summary
 
-    @mcp.tool(name="get_events", annotations=READ)
+    @mcp.tool(name="get_events", annotations=READ,
+              description=_described("get_events", """Recent events for a dog, newest first. since/until are ISO-8601 timestamps; type is one of
+        bark_episode, intervention, settle, pacing, treat, music, mission_run, status,
+        coach_session, trick_attempt, smart_plug, ultrasonic, dog_override, dog_scan, name_call (comma-separated allowed). limit 1-100.
+        smart_plug: each plug switch the robot reported (data.on, data.reason, data.level). ultrasonic: each
+        tone the robot reported playing. To say whether the plug or tweeter ran, check these events, not
+        only the current set_smart_plug status (which shows the state now, not what happened earlier)."""))
     @audited("get_events")
     async def get_events(dog_id: str, since: Optional[str] = None, until: Optional[str] = None,
                          type: Optional[str] = None, limit: int = 25) -> dict:
@@ -149,7 +165,8 @@ def register_tools(mcp: MCPServer) -> None:
         types = None
         if type:
             types = [t.strip() for t in type.split(",") if t.strip()]
-            bad = [t for t in types if t not in EVENT_TYPES]
+            known = EVENT_TYPES + list(_di.IDENTITY_EVENT_TYPES) if _identity else EVENT_TYPES
+            bad = [t for t in types if t not in known]
             if bad:
                 raise ToolError(f"Unknown event type(s): {', '.join(bad)}")
         try:
@@ -159,10 +176,14 @@ def register_tools(mcp: MCPServer) -> None:
         events = []
         for ev in res.get("events", []):
             data = ev.get("data") or {}
-            events.append({"event_id": ev["event_id"], "type": ev["type"], "ts": ev["ts"],
-                           "duration_s": ev.get("duration_s"), "source": ev.get("source"),
-                           "has_photo": bool(data.get("image_url")),   # fetch with get_event_photo (photos scope)
-                           "data": _scalar(data)})
+            item = {"event_id": ev["event_id"], "type": ev["type"], "ts": ev["ts"],
+                    "duration_s": ev.get("duration_s"), "source": ev.get("source"),
+                    "has_photo": bool(data.get("image_url")),   # fetch with get_event_photo (photos scope)
+                    "data": _scalar(data)}
+            if _identity and ev["type"] == "treat":   # C5: the 7 read fields; has_photo = photo_count >= 1
+                item.update({k: ev.get(k) for k in _di.TREAT_READ_FIELDS})
+                item["has_photo"] = bool(ev.get("has_photo")) or item["has_photo"]
+            events.append(item)
         return {"dog_id": dog_id, "events": events, "count": len(events)}
 
     @mcp.tool(name="get_trend", annotations=READ)
@@ -300,7 +321,8 @@ def register_tools(mcp: MCPServer) -> None:
             missions.append({**m, "last_run": last.get(m["id"]) or last.get(m.get("type"))})
         return {"dog_id": dog_id, "missions": missions, "version": setting.get("version")}
 
-    @mcp.tool(name="get_robot_status", annotations=READ)
+    @mcp.tool(name="get_robot_status", annotations=READ,
+              description=_described("get_robot_status", "Robot status for a dog: online, mode, battery, treats today vs daily cap, quiet hours, timezone."))
     @audited("get_robot_status")
     async def get_robot_status(dog_id: str) -> dict:
         """Robot status for a dog: online, mode, battery, treats today vs daily cap, quiet hours, timezone."""
@@ -319,7 +341,8 @@ def register_tools(mcp: MCPServer) -> None:
                 "last_seen": st.get("last_status_ts"), "robot_online": st.get("robot_online"),
                 "selected_dog_id": st.get("selected_dog_id"), "selected_dog_applied": st.get("selected_dog_applied"),
                 "session_dog_id": st.get("session_dog_id"), "state_version": st.get("state_version"),
-                "replay": st.get("replay")}
+                "replay": st.get("replay"),
+                **({k: st.get(k) for k in _di.OVERRIDE_FIELDS} if _identity else {})}
 
     # --------------------------------------------------------------- control
 
@@ -625,7 +648,22 @@ def register_tools(mcp: MCPServer) -> None:
         fmt = {"image/jpeg": "jpeg", "image/png": "png", "image/webp": "webp"}.get(content_type.split(";")[0].strip(), "jpeg")
         return Image(data=raw, format=fmt)
 
-    @mcp.tool(name="get_event_photo", annotations=READ)
+    if _identity:
+        @mcp.tool(name="get_event_photo", annotations=READ, description=_described("get_event_photo", """The still WIM-Z already took for an event (treat, bark_episode, intervention). Use the
+        event_id from get_events where has_photo is true. Returns the image; stills expire after
+        24 hours (treat snapshots after 7 days). Requires the photos permission."""))
+        @audited("get_event_photo")
+        async def get_event_photo_v2(dog_id: str, event_id: str, index: Optional[int] = None) -> list:
+            client, user_id = _client("get_event_photo")
+            _check_dog(user_id, dog_id)
+            path = f"/api/dogs/{dog_id}/events/{event_id}/photo" + (f"?index={int(index)}" if index is not None else "")
+            try:
+                raw, ctype = await client.get_bytes(path)
+            except RelayRefusal as e:
+                return [json.dumps(e.as_result(event_id=event_id))]
+            return [_image(raw, ctype), json.dumps({"ok": True, "event_id": event_id, "bytes": len(raw)})]
+
+    @(lambda f: f) if _identity else mcp.tool(name="get_event_photo", annotations=READ)
     @audited("get_event_photo")
     async def get_event_photo(dog_id: str, event_id: str) -> list:
         """The still WIM-Z already took for an event (treat, bark_episode, intervention). Use the
@@ -639,7 +677,8 @@ def register_tools(mcp: MCPServer) -> None:
             return [json.dumps(e.as_result(event_id=event_id))]
         return [_image(raw, ctype), json.dumps({"ok": True, "event_id": event_id, "bytes": len(raw)})]
 
-    @mcp.tool(name="take_photo", annotations=CONTROL)
+    @mcp.tool(name="take_photo", annotations=CONTROL, description=_described("take_photo", """Ask WIM-Z to take a new snapshot now (no HUD) and return it. At most one every 0.5 seconds
+        per assistant, and never live video. Requires the camera permission."""))
     @audited("take_photo")
     async def take_photo(dog_id: str) -> list:
         """Ask WIM-Z to take a new snapshot now (no HUD) and return it. At most one every 0.5 seconds
@@ -662,7 +701,12 @@ def register_tools(mcp: MCPServer) -> None:
             raw, ctype = await client.still(dog_id, image_url)
         except RelayRefusal as e:
             return [json.dumps(e.as_result())]
-        return [_image(raw, ctype), json.dumps({"ok": True, "command_id": res.get("command_id"), "bytes": len(raw)})]
+        fields = {"ok": True, "command_id": res.get("command_id"), "bytes": len(raw)}
+        if _identity:   # L1: the snapshot gets a photo_id (kind snapshot, 24 h) for save_reference_photo
+            from app.database import get_dog_owner
+            fields["photo_id"] = _di.register_snapshot(image_url.rsplit("/", 1)[-1], get_dog_owner(dog_id),
+                                                       res.get("device_id"))
+        return [_image(raw, ctype), json.dumps(fields)]
 
     @mcp.tool(name="listen", annotations=CONTROL)
     @audited("listen")
@@ -779,3 +823,7 @@ def register_tools(mcp: MCPServer) -> None:
         except RelayRefusal as e:
             return e.as_result(_status=e.status)
         return _move_result(action, res)
+
+    # ------------------------------------------------------- Dog Identity v1 (C10), flag on only
+    if _identity:
+        register_identity_tools(mcp, _client, _check_dog, CONTROL, READ)

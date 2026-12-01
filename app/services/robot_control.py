@@ -49,6 +49,13 @@ ACTOR_ALLOWED: dict[str, set[str]] = {
     "relay":     {"start_mission", "play_music", "play_tts"},
 }
 
+# Dog Identity v1 (contract 1.0, 2026-12-01): only while DOG_IDENTITY_ENABLED=1. set / clear override
+# go through dog_identity routes (all the owner's online robots); the app may only clear one (C16).
+IDENTITY_ALLOWED: dict[str, set[str]] = {
+    "app": {"clear_dog_override"}, "admin": {"clear_dog_override"},
+    "connector": {"set_dog_override", "clear_dog_override", "scan_for_dogs", "look_at", "name_call"},
+}
+
 MOVE_WAIT_S = 8   # callers wait this long for the step's command_result
 LISTEN_MAX_S = 15   # listen: record 1-15 s; the clip is kept 1 hour (media_files.AUDIO_TTL_S)
 LISTEN_EXTRA_WAIT_S = 10   # callers wait seconds + this for the robot's command_result
@@ -360,6 +367,9 @@ def _reason(data: dict) -> Optional[str]:
 def build_robot_message(command: str, data: dict, actor: Actor, dog_id: str) -> tuple[dict, dict]:
     """Return (robot_message, guard_info). Raises HTTPException on denial."""
     allowed = ACTOR_ALLOWED.get(actor.kind, set())
+    from app.services import dog_identity
+    if dog_identity.enabled():   # Dog Identity v1: unknown commands (command_not_allowed) while the flag is 0
+        allowed = allowed | IDENTITY_ALLOWED.get(actor.kind, set())
     if command not in allowed:
         raise HTTPException(status_code=403, detail={"code": "command_not_allowed", "command": command,
                                                      "actor": actor.kind})
@@ -524,6 +534,51 @@ def build_robot_message(command: str, data: dict, actor: Actor, dog_id: str) -> 
                                                                  "min": LOOK_MIN_DEG, "max": LOOK_MAX_DEG})
                 payload["degrees"] = deg
             out = ("look", {**payload, "source": source})
+        case "set_dog_override":
+            dog_identity.require_enabled()
+            target_dog = str(data.get("dog_id") or "")
+            if not target_dog or not dog_identity.same_account(target_dog, dog_id):
+                raise HTTPException(status_code=404, detail={"code": "dog_not_found"})
+            minutes = data.get("minutes", dog_identity.OVERRIDE_DEFAULT_MINUTES)
+            if isinstance(minutes, bool) or not isinstance(minutes, int) or \
+                    not dog_identity.OVERRIDE_MIN_MINUTES <= minutes <= dog_identity.OVERRIDE_MAX_MINUTES:
+                raise dog_identity.refusal("invalid_minutes", 422, min=dog_identity.OVERRIDE_MIN_MINUTES,
+                                           max=dog_identity.OVERRIDE_MAX_MINUTES)
+            reason = data.get("reason")
+            if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= dog_identity.OVERRIDE_REASON_MAX_CHARS:
+                raise dog_identity.refusal("invalid_reason", 422, max_chars=dog_identity.OVERRIDE_REASON_MAX_CHARS)
+            out = ("set_dog_override", {"override_id": dog_identity.uuid7(), "dog_id": target_dog,
+                                        "minutes": minutes,
+                                        "set_by": f"assistant:{dog_identity.client_name_for(actor.label)}",
+                                        "reason": reason.strip()})
+        case "clear_dog_override":
+            dog_identity.require_enabled()
+            cleared_by = "owner_app" if actor.kind in ("app", "admin") else \
+                f"assistant:{dog_identity.client_name_for(actor.label)}"
+            out = ("clear_dog_override", {"cleared_by": cleared_by})
+        case "scan_for_dogs":
+            dog_identity.require_enabled()
+            out = ("scan_for_dogs", {"dog_id": dog_id})
+        case "look_at":
+            dog_identity.require_enabled()
+            vals = {}
+            for k in ("pan_deg", "tilt_deg"):
+                v = data.get(k)
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise HTTPException(status_code=422, detail={"code": "invalid_value", "field": k})
+                vals[k] = float(v)
+            out = ("look_at", vals)
+        case "name_call":
+            dog_identity.require_enabled()
+            if settings_service.in_quiet_hours(dog_id):   # the same refusal speak gives
+                raise HTTPException(status_code=403, detail={"code": "guard_denied", "guard": "speak_quiet_hours",
+                                                             "reason": "the robot does not speak for assistants during quiet hours"})
+            url = str(data.get("fallback_url") or "")
+            if not url.startswith(("http://127.0.0.1", "http://localhost", "https://")):
+                raise HTTPException(status_code=422, detail={"code": "bad_tts_url"})
+            from app.database import get_dog_by_id
+            out = ("name_call", {"dog_id": dog_id, "dog_name": (get_dog_by_id(dog_id) or {}).get("name") or "",
+                                 "fallback_url": url})
         case "run_trick":
             trick = str(data.get("trick") or "")[:64]
             if trick not in KNOWN_TRICKS:

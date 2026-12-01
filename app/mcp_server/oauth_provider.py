@@ -159,7 +159,7 @@ class WimzOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Refr
 
     def _mint(self, client_id: str, user_id: str, scopes: list[str], resource: Optional[str], family_id: str) -> OAuthToken:
         s = get_settings()
-        scopes = normalize_scopes(scopes)
+        scopes = normalize_scopes(scopes, allow_identity=True)
         now = time.time()
         access = ACCESS_PREFIX + secrets.token_urlsafe(32)
         refresh = REFRESH_PREFIX + secrets.token_urlsafe(32)
@@ -189,7 +189,7 @@ class WimzOAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, Refr
         row = oauth_db.load_token(refresh_token.token)
         if not row or row["revoked_at"] is not None:
             raise TokenError(error="invalid_grant", error_description="refresh token revoked")
-        granted = normalize_scopes(scopes or refresh_token.scopes)
+        granted = normalize_scopes(scopes or refresh_token.scopes, allow_identity=True)
         if not set(granted) <= set(refresh_token.scopes):
             raise TokenError(error="invalid_scope", error_description="requested scopes exceed the original grant")
         oauth_db.revoke_token_hash(row["token_hash"])
