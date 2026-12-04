@@ -29,6 +29,10 @@ from app.voice_agent.prompts import SYSTEM_PROMPT
 logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 4
+# max_tokens covers adaptive thinking AND the spoken text. At 300 the model sometimes spent the
+# budget thinking and stopped mid-sentence ("Yesterday Bezik had"), which was then spoken as-is
+# (2026-12-04). The prompts keep replies to a few sentences; this is only the ceiling.
+MAX_TOKENS = 1500
 BUDGET_S = 25.0
 MEMORY_TURNS = 6
 MEMORY_TTL_S = 1800
@@ -73,6 +77,15 @@ def allowed_numbers(sources: list[Any]) -> set[float]:
             if n >= 60:
                 allowed |= {float(round(n / 60)), float(round(n / 3600))} if n >= 3600 else {float(round(n / 60))}
     return allowed
+
+
+_SENTENCE_END = re.compile(r"[.!?…][\"')\]]*(?=\s|$)")
+
+
+def complete_sentences(text: str) -> str:
+    """Text up to and including its last finished sentence ('' if none finished)."""
+    ends = list(_SENTENCE_END.finditer(text or ""))
+    return text[:ends[-1].end()].strip() if ends else ""
 
 
 def offending_numbers(reply: str, allowed: set[float]) -> list[float]:
@@ -120,8 +133,7 @@ class Brain:
         if extra_system:
             system.append({"type": "text", "text": extra_system})
         kwargs: dict[str, Any] = dict(
-            # max_tokens is a hard ceiling: 3 short sentences ~ 80 tokens, plus headroom for tool calls
-            model=self.model, max_tokens=300, system=system, messages=messages,
+            model=self.model, max_tokens=MAX_TOKENS, system=system, messages=messages,
             output_config={"effort": "low"},
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         )
@@ -131,7 +143,12 @@ class Brain:
 
     @staticmethod
     def _text(resp: Any) -> str:
-        return " ".join(b.text for b in resp.content if getattr(b, "type", None) == "text").strip()
+        """The reply's text; if the model hit max_tokens, only its complete sentences (never half a line)."""
+        text = " ".join(b.text for b in resp.content if getattr(b, "type", None) == "text").strip()
+        if getattr(resp, "stop_reason", None) == "max_tokens":
+            logger.warning(f"[BRAIN] reply cut off at max_tokens, keeping complete sentences: {text!r}")
+            return complete_sentences(text)
+        return text
 
     async def respond(self, *, user_text: str, ctx: agent_tools.ToolContext, memory_key: str,
                       dog_hint: Optional[str] = None, extra_data: Optional[dict] = None) -> dict:

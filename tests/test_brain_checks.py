@@ -44,3 +44,21 @@ def test_persona_has_no_accent_or_dialect_instructions():
     assert "joke" in prompts.BOOT_GREETING_INTENT
     for intent in (prompts.SG_REARM_INTENT, prompts.LOW_HOPPER_INTENT):
         assert "joke" not in intent
+
+
+def test_cut_off_reply_keeps_only_complete_sentences():
+    """2026-12-04: a reply stopped at max_tokens was spoken mid-word ("Yesterday she had 13 barking epis")."""
+    from types import SimpleNamespace
+    from app.voice_agent.brain import complete_sentences
+
+    def resp(text, stop):
+        return SimpleNamespace(stop_reason=stop, content=[SimpleNamespace(type="text", text=text)])
+
+    cut = "Good afternoon, I'm back up, and Elsa is in charge. Yesterday she had 13 barking epis"
+    assert Brain._text(resp(cut, "max_tokens")) == "Good afternoon, I'm back up, and Elsa is in charge."
+    assert Brain._text(resp("Good afternoon, and hello to Bezik. Yesterday Bezik had", "max_tokens")) == \
+        "Good afternoon, and hello to Bezik."
+    assert Brain._text(resp("Yesterday El", "max_tokens")) == ""                 # nothing finished: say nothing
+    assert Brain._text(resp("Yesterday she had 13", "end_turn")) == "Yesterday she had 13"   # normal stop untouched
+    assert complete_sentences("It lasted 300.9 seconds and") == ""                # a decimal point is not a sentence end
+    assert complete_sentences('He said "sit." Then') == 'He said "sit."'
