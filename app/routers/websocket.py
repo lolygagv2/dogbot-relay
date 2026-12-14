@@ -547,28 +547,41 @@ async def _supersede_session(
     user_id: str,
     device_id: str,
     new_session_id: str,
+    existing: Optional[dict],
+    new_ws: WebSocket,
 ) -> None:
-    """If a prior session exists for (user_id, device_id), supersede it (B2.2)."""
-    existing = manager.get_session(user_id, device_id)
-    if not existing:
+    """Close the socket of a prior session for (user_id, device_id) (B2.2).
+
+    The caller has already registered the new session, so the old socket's own
+    cleanup finds the new entry and leaves it alone. Same session_id = the same
+    app instance resuming its socket: the old socket is still closed, but the
+    robot is not told the session ended (its video stays up).
+    """
+    if not existing or existing["ws"] is new_ws:
         return
 
     old_session_id = existing["session_id"]
     old_ws = existing["ws"]
+    resumed = old_session_id == new_session_id
 
-    logger.info(
-        f"[SESSION] Superseding old session {old_session_id} for user={user_id} "
-        f"device={device_id} with new session {new_session_id}"
-    )
+    if resumed:
+        logger.info(
+            f"[SESSION] Resume: user={user_id} device={device_id} session {new_session_id} "
+            f"moved to a new socket; closing the old socket, robot not notified"
+        )
+    else:
+        logger.info(
+            f"[SESSION] Superseding old session {old_session_id} for user={user_id} "
+            f"device={device_id} with new session {new_session_id}"
+        )
 
     await _safe_send_json(old_ws, {
         "type": "session_superseded",
         "by": new_session_id,
     })
     await _safe_close(old_ws, WS_CLOSE_SESSION_SUPERSEDED, "session_superseded")
-    await _notify_robot_session_ended(manager, device_id, old_session_id, "superseded")
-
-    manager.remove_session(user_id, device_id, old_session_id)
+    if not resumed:
+        await _notify_robot_session_ended(manager, device_id, old_session_id, "superseded")
 
 
 async def _heartbeat_watchdog(
@@ -576,14 +589,15 @@ async def _heartbeat_watchdog(
     user_id: str,
     device_id: str,
     session_id: str,
+    websocket: WebSocket,
 ) -> None:
     """Watchdog task: closes the WS with 4002 if no ping within SESSION_HEARTBEAT_TIMEOUT_SECONDS (B2.3)."""
     try:
         while True:
             await asyncio.sleep(SESSION_HEARTBEAT_CHECK_INTERVAL)
             session = manager.get_session(user_id, device_id)
-            if not session or session["session_id"] != session_id:
-                # Session has been replaced or removed
+            if not session or session["session_id"] != session_id or session["ws"] is not websocket:
+                # Session has been replaced (even under the same id) or removed
                 return
             elapsed = (datetime.now(timezone.utc) - session["last_ping_at"]).total_seconds()
             if elapsed > SESSION_HEARTBEAT_TIMEOUT_SECONDS:
@@ -593,7 +607,7 @@ async def _heartbeat_watchdog(
                 )
                 await _safe_close(session["ws"], WS_CLOSE_HEARTBEAT_TIMEOUT, "heartbeat_timeout")
                 await _notify_robot_session_ended(manager, device_id, session_id, "heartbeat_timeout")
-                manager.remove_session(user_id, device_id, session_id)
+                manager.remove_session(user_id, device_id, session_id, websocket)
                 return
     except asyncio.CancelledError:
         return
@@ -789,7 +803,7 @@ async def handle_webrtc_request(
         # then mark the current session as the active one for the device.
         existing = manager.webrtc_sessions.get(device_id)
         if existing and existing != session_id:
-            await manager.close_webrtc_session(existing, device_id)
+            await manager.close_webrtc_session(existing, device_id, reason="relay:new-request")
         manager.webrtc_sessions[device_id] = session_id
 
     # Clean any stale routing entries for this device (different session_id).
@@ -809,7 +823,7 @@ async def handle_webrtc_request(
     except Exception as e:
         logger.error(f"TURN credential generation failed: {e}")
         # Roll back session tracking on failure
-        await manager.close_webrtc_session(session_id, device_id)
+        await manager.close_webrtc_session(session_id, device_id, reason="relay:turn-error")
         await websocket.send_json({
             "type": "error",
             "code": "TURN_ERROR",
@@ -914,6 +928,9 @@ async def handle_webrtc_ice(
 async def handle_webrtc_close(message: dict, manager: ConnectionManager):
     """Clean up WebRTC session. Only notifies robot if this is the active session for the device."""
     session_id = message.get("session_id")
+    # Close reason ("app:<trigger>", ...): plain string, passed through to app and robot.
+    reason = message.get("reason")
+    reason = reason.strip()[:100] if isinstance(reason, str) and reason.strip() else None
     session = webrtc_sessions.pop(session_id, None)
 
     if session:
@@ -921,25 +938,28 @@ async def handle_webrtc_close(message: dict, manager: ConnectionManager):
         active_session = manager.webrtc_sessions.get(device_id)
         is_active = active_session == session_id
 
-        logger.info(f"[WEBRTC] Close requested for session {session_id} (device {device_id}), active={is_active}, current active={active_session}")
+        logger.info(f"[WEBRTC] Close requested for session {session_id} (device {device_id}), reason={reason}, active={is_active}, current active={active_session}")
 
         # Notify app
         if session["app_ws"]:
+            echo = {"type": "webrtc_close", "session_id": session_id}
+            if reason:
+                echo["reason"] = reason
             try:
-                await session["app_ws"].send_json({"type": "webrtc_close", "session_id": session_id})
-                log_signaling_forward("relay", f"app:{session['user_id']}", {"type": "webrtc_close", "session_id": session_id})
+                await session["app_ws"].send_json(echo)
+                log_signaling_forward("relay", f"app:{session['user_id']}", echo)
             except Exception:
                 pass
 
         # Only notify robot and clean up manager tracking if this is the active session
         # Stale session closes should NOT trigger robot mode revert
         if is_active:
-            await manager.close_webrtc_session(session_id, device_id)
+            await manager.close_webrtc_session(session_id, device_id, reason=reason)
             logger.info(f"[WEBRTC] Active session {session_id} closed for device {device_id}")
         else:
             logger.info(f"[WEBRTC] Stale session {session_id} cleaned from routing table (device {device_id} active session unaffected)")
     else:
-        logger.warning(f"[WEBRTC] Close requested for unknown session {session_id}")
+        logger.warning(f"[WEBRTC] Close requested for unknown session {session_id}, reason={reason}")
 
 
 def cleanup_sessions_for_websocket(websocket: WebSocket, manager: ConnectionManager = None):
@@ -1506,11 +1526,13 @@ async def websocket_app_endpoint(
     session_id = hello["session_id"]
     device_id = hello["device_id"]
 
-    # Supersede any prior session for the same (user_id, device_id) (B2.2)
-    await _supersede_session(manager, user_id, device_id, session_id)
-
-    # Register this session in the table (B2.1)
+    # Register this session first (B2.1), then close any prior socket for the same
+    # (user_id, device_id) (B2.2). Registering first means the old socket's cleanup,
+    # whenever it runs, finds this entry and leaves it (and its video routing) alone.
+    existing = manager.get_session(user_id, device_id)
+    resumed = bool(existing and existing["session_id"] == session_id)
     manager.register_session(user_id, device_id, session_id, websocket)
+    await _supersede_session(manager, user_id, device_id, session_id, existing, websocket)
 
     # Acknowledge handshake
     await _safe_send_json(websocket, {
@@ -1521,7 +1543,7 @@ async def websocket_app_endpoint(
 
     # Start heartbeat watchdog (B2.3)
     heartbeat_task = asyncio.create_task(
-        _heartbeat_watchdog(manager, user_id, device_id, session_id)
+        _heartbeat_watchdog(manager, user_id, device_id, session_id, websocket)
     )
 
     # Check for grace period reconnection
@@ -1554,8 +1576,11 @@ async def websocket_app_endpoint(
             "device_id": paired_device_id,
             "online": manager.is_robot_online(paired_device_id)
         })
-        # Notify robot that user has connected (if robot is online)
-        if manager.is_robot_online(paired_device_id):
+        # Notify robot that user has connected (if robot is online). Not on a
+        # same-session resume of this device: the robot already knows this app.
+        if resumed and paired_device_id == device_id:
+            logger.info(f"[CONNECT] Resume of session {session_id}: user_connected not resent to robot {paired_device_id}")
+        elif manager.is_robot_online(paired_device_id):
             await manager.send_to_robot(paired_device_id, {
                 "type": "user_connected",
                 "user_id": user_id
@@ -1662,8 +1687,9 @@ async def websocket_app_endpoint(
             # B2.5 — graceful client_closing
             if msg_type == "client_closing":
                 logger.info(f"[SESSION] client_closing from user={user_id} device={device_id} session={session_id}")
-                await _notify_robot_session_ended(manager, device_id, session_id, "client_closing")
-                manager.remove_session(user_id, device_id, session_id)
+                # Only tell the robot if this socket still owns the session (not a replaced one).
+                if manager.remove_session(user_id, device_id, session_id, websocket):
+                    await _notify_robot_session_ended(manager, device_id, session_id, "client_closing")
                 await _safe_close(websocket, 1000, "client_closing")
                 return
 
@@ -1837,13 +1863,27 @@ async def websocket_app_endpoint(
     finally:
         # Cancel heartbeat watchdog and clear our entry from the session table.
         heartbeat_task.cancel()
-        manager.remove_session(user_id, device_id, session_id)
+        # Only our own entry: a socket that resumed this session_id keeps its entry.
+        manager.remove_session(user_id, device_id, session_id, websocket)
 
         # Collect WebRTC session data for this websocket BEFORE removing
         saved_sessions = []
         for sid, session in webrtc_sessions.items():
             if session.get("app_ws") == websocket:
                 saved_sessions.append((sid, session.get("device_id")))
+
+        # Same-id resume: a newer socket now holds this session. Hand our video
+        # routing to it instead of tearing the live video down.
+        successor = manager.get_session(user_id, device_id)
+        if successor and successor["ws"] is not websocket and successor["session_id"] == session_id:
+            kept = []
+            for sid, dev_id in saved_sessions:
+                if dev_id == device_id and sid in webrtc_sessions:
+                    webrtc_sessions[sid]["app_ws"] = successor["ws"]
+                    logger.info(f"[WEBRTC] Session {sid} handed to the resuming socket (device {dev_id})")
+                else:
+                    kept.append((sid, dev_id))
+            saved_sessions = kept
 
         # Disconnect this websocket from the manager
         await manager.disconnect_app(websocket)

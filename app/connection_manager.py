@@ -253,9 +253,10 @@ class ConnectionManager:
                 # Notify robot to close session
                 await self.send_to_robot(device_id, {
                     "type": "webrtc_close",
-                    "session_id": session_id
+                    "session_id": session_id,
+                    "reason": "relay:grace-expired",
                 })
-                logger.info(f"[GRACE] Closed WebRTC session {session_id} for device {device_id}")
+                logger.info(f"[GRACE] Closed WebRTC session {session_id} for device {device_id} (reason=relay:grace-expired)")
 
         # Notify all user's robots that the user has disconnected
         # This allows robots to clear any user-specific state
@@ -458,10 +459,23 @@ class ConnectionManager:
         }
         logger.info(f"[SESSION] Registered session {session_id} for user={user_id} device={device_id}")
 
-    def remove_session(self, user_id: str, device_id: str, session_id: str) -> bool:
-        """Remove a session entry only if its session_id matches (avoids removing a newer session)."""
+    def remove_session(
+        self,
+        user_id: str,
+        device_id: str,
+        session_id: str,
+        websocket: Optional[WebSocket] = None,
+    ) -> bool:
+        """Remove a session entry only if its session_id matches (avoids removing a newer session).
+
+        When websocket is given, the entry must also belong to that socket: an app
+        that resumes under the same session_id gets a new entry, and the old
+        socket's cleanup must not delete it.
+        """
         key = (user_id, device_id)
         existing = self.sessions.get(key)
+        if websocket is not None and existing and existing["ws"] is not websocket:
+            return False
         if existing and existing["session_id"] == session_id:
             del self.sessions[key]
             logger.info(f"[SESSION] Removed session {session_id} for user={user_id} device={device_id}")
@@ -484,7 +498,7 @@ class ConnectionManager:
         if device_id in self.webrtc_sessions:
             old_session_id = self.webrtc_sessions[device_id]
             logger.warning(f"[WEBRTC] Closing existing session {old_session_id} for device {device_id} before creating new one")
-            await self.close_webrtc_session(old_session_id, device_id)
+            await self.close_webrtc_session(old_session_id, device_id, reason="relay:new-request")
 
         new_session_id = str(uuid.uuid4())
         self.webrtc_sessions[device_id] = new_session_id
@@ -492,17 +506,21 @@ class ConnectionManager:
         logger.info(f"[WEBRTC] Active sessions: {self.webrtc_sessions}")
         return new_session_id
 
-    async def close_webrtc_session(self, session_id: str, device_id: str = None):
-        """Close a WebRTC session. Only removes and notifies robot if session_id matches the active one."""
+    async def close_webrtc_session(self, session_id: str, device_id: str = None, reason: Optional[str] = None):
+        """Close a WebRTC session. Only removes and notifies robot if session_id matches the active one.
+
+        reason (plain string, e.g. "app:<trigger>" or "relay:grace-expired") is
+        logged and passed to the robot as webrtc_close.reason when present.
+        """
         if device_id and self.webrtc_sessions.get(device_id) == session_id:
             del self.webrtc_sessions[device_id]
-            logger.info(f"[WEBRTC] Removed active session {session_id} for device {device_id}")
+            logger.info(f"[WEBRTC] Removed active session {session_id} for device {device_id} (reason={reason})")
 
             # Notify robot to close this specific session
-            await self.send_to_robot(device_id, {
-                "type": "webrtc_close",
-                "session_id": session_id
-            })
+            frame = {"type": "webrtc_close", "session_id": session_id}
+            if reason:
+                frame["reason"] = reason
+            await self.send_to_robot(device_id, frame)
         elif device_id:
             logger.info(f"[WEBRTC] Ignoring close for stale session {session_id} (device {device_id} active session: {self.webrtc_sessions.get(device_id)})")
 
