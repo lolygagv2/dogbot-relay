@@ -581,6 +581,7 @@ async def _supersede_session(
     })
     await _safe_close(old_ws, WS_CLOSE_SESSION_SUPERSEDED, "session_superseded")
     if not resumed:
+        await _close_webrtc_for_socket(manager, old_ws, "relay:superseded")
         await _notify_robot_session_ended(manager, device_id, old_session_id, "superseded")
 
 
@@ -605,6 +606,7 @@ async def _heartbeat_watchdog(
                     f"[SESSION] Heartbeat timeout for user={user_id} device={device_id} "
                     f"session={session_id} (elapsed={elapsed:.1f}s)"
                 )
+                await _close_webrtc_for_socket(manager, websocket, "relay:heartbeat-timeout")
                 await _safe_close(session["ws"], WS_CLOSE_HEARTBEAT_TIMEOUT, "heartbeat_timeout")
                 await _notify_robot_session_ended(manager, device_id, session_id, "heartbeat_timeout")
                 manager.remove_session(user_id, device_id, session_id, websocket)
@@ -613,18 +615,59 @@ async def _heartbeat_watchdog(
         return
 
 
+async def _close_webrtc_for_socket(manager: ConnectionManager, websocket: WebSocket, reason: str) -> None:
+    """End every video routed to this app socket and tell the robot (webrtc_close + reason).
+
+    Needed since WebRTC ids differ from WS session ids: the robot can no longer
+    match a session_ended to its video, so the relay closes the video explicitly.
+    """
+    for sid, s in list(webrtc_sessions.items()):
+        if s.get("app_ws") is websocket:
+            webrtc_sessions.pop(sid, None)
+            await manager.close_webrtc_session(sid, s.get("device_id"), reason=reason)
+
+
+def _resolve_app_webrtc_id(
+    manager: ConnectionManager,
+    user_id: str,
+    device_id: str,
+    ws_session_id: str,
+    frame_session_id: Optional[str],
+) -> Optional[str]:
+    """Map an app signaling frame's session_id to a WebRTC session id, or None to drop it.
+
+    - an id the relay issued to this user (webrtc_credentials) → used as is;
+    - no id, or the WS session_id (app builds from before per-request ids) →
+      the device's current video, if it belongs to this user;
+    - anything else (an earlier video's id) → dropped.
+    """
+    if frame_session_id and frame_session_id != ws_session_id:
+        routed = webrtc_sessions.get(frame_session_id)
+        if routed is not None and routed.get("user_id") == user_id:
+            return frame_session_id
+        return None
+    current = manager.webrtc_sessions.get(device_id)
+    if current and webrtc_sessions.get(current, {}).get("user_id") == user_id:
+        return current
+    return frame_session_id or ws_session_id
+
+
 def _is_signaling_session_current(
     manager: ConnectionManager,
     device_id: str,
     frame_session_id: Optional[str],
 ) -> bool:
     """B2.4 — for a robot→app signaling frame, verify the frame's session_id
-    matches the current WS session for the device's owner. Frames missing a
-    session_id are passed through to preserve compatibility with older robot
-    firmware; once robots ship session_id propagation, this can tighten.
+    is a live WebRTC session of this device (the relay mints one per
+    webrtc_request). Frames missing a session_id are passed through to preserve
+    compatibility with older robot firmware. The WS-session comparison below is
+    kept for any session created before per-request ids.
     """
     if not frame_session_id:
         return True
+    routed = webrtc_sessions.get(frame_session_id)
+    if routed is not None:
+        return routed.get("device_id") == device_id
     owner_id = manager.get_device_owner(device_id)
     if not owner_id:
         return True
@@ -747,8 +790,8 @@ async def handle_webrtc_request(
 ):
     """App requests video stream from robot.
 
-    The session_id field is the WebSocket session_id (B2.4) — the relay reuses it
-    as the WebRTC session_id so all signaling frames carry one consistent identifier.
+    The relay mints a new WebRTC session_id for every request and returns it in
+    webrtc_credentials; the app uses it on answer, ICE and close (not the WS session_id).
     """
     # Mark inbound receipt before any processing — paired with the outbound
     # [SIGNAL] forward log, this gives the relay's request processing delta.
@@ -792,19 +835,11 @@ async def handle_webrtc_request(
         })
         return
 
-    # The WS session_id has already been validated and stamped onto the frame
-    # by the outer receive loop (B2.4). Reuse it as the WebRTC session_id.
-    session_id = message.get("session_id")
-    if not session_id:
-        # Legacy fallback: generate one and rely on the existing single-session-per-device mechanism.
-        session_id = await manager.create_webrtc_session(device_id, user_id)
-    else:
-        # Close any prior WebRTC session bound to this device under a different ID,
-        # then mark the current session as the active one for the device.
-        existing = manager.webrtc_sessions.get(device_id)
-        if existing and existing != session_id:
-            await manager.close_webrtc_session(existing, device_id, reason="relay:new-request")
-        manager.webrtc_sessions[device_id] = session_id
+    # A new WebRTC session_id for every request (independent of the WS session_id),
+    # so a late close / answer / ICE for an earlier video can never hit this one.
+    # Any prior video on the device is closed with reason relay:new-request.
+    # The app takes the id from webrtc_credentials and sends it on answer, ICE and close.
+    session_id = await manager.create_webrtc_session(device_id, user_id)
 
     # Clean any stale routing entries for this device (different session_id).
     old_session_ids = [
@@ -1689,21 +1724,24 @@ async def websocket_app_endpoint(
                 logger.info(f"[SESSION] client_closing from user={user_id} device={device_id} session={session_id}")
                 # Only tell the robot if this socket still owns the session (not a replaced one).
                 if manager.remove_session(user_id, device_id, session_id, websocket):
+                    await _close_webrtc_for_socket(manager, websocket, "relay:client-closing")
                     await _notify_robot_session_ended(manager, device_id, session_id, "client_closing")
                 await _safe_close(websocket, 1000, "client_closing")
                 return
 
-            # B2.4 — every signaling frame must carry a current session_id; drop stale frames.
-            if msg_type in SIGNALING_TYPES:
+            # B2.4 — signaling frames carry the WebRTC session_id from webrtc_credentials
+            # (one per request). webrtc_request needs none: the relay mints it.
+            if msg_type in SIGNALING_TYPES and msg_type != "webrtc_request":
                 frame_session_id = message.get("session_id")
-                if frame_session_id and frame_session_id != session_id:
+                resolved = _resolve_app_webrtc_id(manager, user_id, device_id, session_id, frame_session_id)
+                if resolved is None:
                     logger.warning(
                         f"[SESSION] Dropping {msg_type} from user={user_id} device={device_id} "
-                        f"with stale session_id={frame_session_id} (current={session_id})"
+                        f"for unknown/ended video session_id={frame_session_id} "
+                        f"(current video={manager.webrtc_sessions.get(device_id)}), reason={message.get('reason')}"
                     )
                     continue
-                # Stamp our session_id so the robot can validate it as well
-                message["session_id"] = session_id
+                message["session_id"] = resolved
 
             # Handle debug_log from app - log to server, don't forward
             if msg_type == "debug_log":
@@ -1899,8 +1937,8 @@ async def websocket_app_endpoint(
             for sid, dev_id in saved_sessions:
                 webrtc_sessions.pop(sid, None)
                 if dev_id and manager.webrtc_sessions.get(dev_id) == sid:
-                    del manager.webrtc_sessions[dev_id]
-                    logger.info(f"[WEBRTC] Removed session {sid} for device {dev_id} (app has other connections)")
+                    logger.info(f"[WEBRTC] Closing session {sid} for device {dev_id} (app has other connections)")
+                    await manager.close_webrtc_session(sid, dev_id, reason="relay:app-disconnected")
         elif user_id in manager.grace_timers:
             # Already in grace period (e.g., another WS just disconnected) — append sessions
             manager.grace_webrtc_sessions.setdefault(user_id, []).extend(saved_sessions)
