@@ -22,6 +22,8 @@ from app.services import media_files
 from app.models import EVENT_TYPES, EventBatchIn, EventBatchResult, QuietHours
 from app.services import event_store, pairing, settings_service
 
+from frame_feed.api import status_fields as frame_feed_status
+
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Event store"])
 
@@ -190,6 +192,7 @@ async def get_dog_status(dog_id: str, actor: Actor = Depends(resolve_actor)):
         "replay": {"active": replay_active, "virtual_mode": replay_mode, "virtual_time": replay_vt,
                    "date": replay_date},
         **_identity_status(status_device, last),
+        **frame_feed_status(last),   # Frame Feed v1 (F5); nothing while FRAME_FEED_ENABLED is 0
     }
 
 

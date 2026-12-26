@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frame Feed review</title>
+<style>
+body{font:16px system-ui,sans-serif;margin:0;color:#1b1f24;background:#f6f7f9}
+header{display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:12px 20px;background:#fff;border-bottom:1px solid #d5dae0}
+header a{color:#1d4ed8}header a[aria-current]{color:#1b1f24;font-weight:600;text-decoration:none}
+main{display:flex;flex-wrap:wrap;gap:24px;padding:20px;align-items:flex-start}
+#pic{flex:0 1 auto}#pic img{display:block;max-width:100%;background:#ddd}
+#form{flex:1 1 420px;max-width:760px}h2{font-size:14px;margin:16px 0 6px;color:#4b5563}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;padding:7px 11px;border:1px solid #b9c0ca;border-radius:6px;background:#fff;cursor:pointer}
+button[aria-pressed=true]{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+button:focus-visible,input:focus-visible{outline:3px solid #93b4ff}
+#save{background:#137a3d;border-color:#137a3d;color:#fff;font-weight:600}
+input{font:inherit;padding:8px;width:100%;box-sizing:border-box;border:1px solid #b9c0ca;border-radius:6px}
+.frames{display:flex;gap:8px;overflow-x:auto;max-width:calc(100vw - 40px)}.frames figure{margin:0}.frames img{height:240px;display:block}
+.muted{color:#4b5563}#msg{min-height:24px;padding:0 20px}
+</style></head><body>
+<header><strong>Frame Feed</strong>
+<a href="?queue=ruler" data-q="ruler">Ruler</a><a href="?queue=all" data-q="all">All</a><a href="?queue=bursts" data-q="bursts">Bursts</a>
+<a href="/frame-feed/review/scores">Scores</a><span id="counter"></span><span id="pos" class="muted"></span><span id="tools"></span></header>
+<p id="msg" role="status"></p><main id="main"></main>
+<script>
+const C = __CONFIG__, base = "/frame-feed/review", $ = id => document.getElementById(id);
+let ids = [], at = 0, cur = null, L = null, busy = false, token = 0;
+document.querySelector(`[data-q=${C.queue}]`).setAttribute("aria-current", "page");
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+function say(t) { $("msg").textContent = t || ""; }
+async function api(path, body) {
+  const r = await fetch(base + path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  if (!r.ok) { let d = ""; try { d = (await r.json()).detail; } catch (e) {} throw new Error(d || "error " + r.status); }
+  return r.json();
+}
+async function load() {
+  const q = await api("/queue?queue=" + C.queue);
+  ids = q.ids; at = 0; counter(q.ruler_done, q.ruler_total);
+  $("tools").replaceChildren();
+  if (C.queue === "ruler") $("tools").append(q.ruler_total
+    ? el("button", {textContent: "Add 100 more", onclick: () => grow("add")})
+    : el("button", {textContent: "Build ruler", onclick: () => grow("build")}));
+  await show();
+}
+let done = 0, total = 0;
+function counter(d, t) { done = d; total = t; $("counter").textContent = C.queue === "ruler" ? `${d} of ${t} checked` : ""; }
+async function grow(action) {
+  if (busy) return; busy = true;
+  try { const r = await api("/ruler", {action}); await load(); say(`Added ${r.added} samples.`); }
+  catch (e) { say("Not done: " + e.message); } finally { busy = false; }
+}
+async function show(keep) {
+  if (!keep) say("");
+  $("pos").textContent = ids.length ? `${at + 1} / ${ids.length}` : "";
+  if (!ids.length) { cur = null; $("main").replaceChildren(el("p", {textContent: C.queue === "ruler" ? "The ruler is empty." : "Nothing here yet."})); return; }
+  const mine = ++token, id = ids[at];
+  const d = await api((C.queue === "bursts" ? "/burst/" : "/sample/") + id);
+  if (mine !== token) return;   // moved on meanwhile
+  cur = d;
+  if (C.queue === "bursts") return showBurst();
+  const s = d.start || {};
+  L = {dog_visible: s.dog_visible ?? true, dog_count: s.dog_count ?? 1, posture: s.posture || "cant_tell", signals: new Set(s.signals || []),
+       owner_word: s.owner_word || "none", note: s.note || "", dog: s.seen_dog_id || null};
+  draw();
+}
+function toggles(list, on, pick) { return el("div", {className: "row"}, ...list.map(([v, text]) => {
+  const b = el("button", {textContent: text, onclick: () => { pick(v); draw(); }}); b.setAttribute("aria-pressed", on(v)); return b; })); }
+function setPosture(p) { L.posture = p; if (!L.dog_visible) { L.dog_visible = true; L.dog_count = 1; } }
+function notDog() { L.dog_visible = false; L.dog_count = 0; L.posture = "cant_tell"; L.owner_word = "none"; L.signals.clear(); L.dog = null; }
+function draw() {
+  const note = el("input", {id: "note", value: L.note, maxLength: 120, oninput: e => L.note = e.target.value});
+  note.setAttribute("aria-label", "note");
+  const nd = el("button", {textContent: "N  Not a dog", onclick: () => { notDog(); draw(); }}); nd.setAttribute("aria-pressed", !L.dog_visible);
+  const p = toggles(C.postures.map((v, i) => [v, `${(i + 1) % 10}  ${v}`]), v => L.dog_visible && v === L.posture, setPosture); p.append(nd);
+  $("main").replaceChildren(
+    el("div", {id: "pic"}, el("img", {src: base + "/image/" + cur.sample_id, alt: "Sample picture"}),
+      el("p", {className: "muted", textContent: `${cur.captured_at} · ${cur.reason} · ${cur.camera_id || "unknown camera"} · ir_mode ${cur.ir_mode ?? "unknown"}`}),
+      el("p", {textContent: cur.checked ? robotSaid(cur) : cur.start ? "Filled in with Claude's answer." : "Claude has not labeled this one yet."})),
+    el("div", {id: "form"}, el("h2", {textContent: "posture"}), p,
+      el("h2", {textContent: "owner_word"}), toggles(C.ownerWords.map(v => [v, v]), v => v === L.owner_word, v => L.owner_word = v),
+      el("h2", {textContent: "signals"}), toggles(C.signals.map(v => [v, v]), v => L.signals.has(v), v => L.signals.has(v) ? L.signals.delete(v) : L.signals.add(v)),
+      el("h2", {textContent: "Which dog"}), toggles([...C.dogs.map(d => [d.id, d.name]), ["other", "Other dog"], ["cant", "Can't tell"]], v => v === L.dog, v => L.dog = v),
+      el("h2", {textContent: "note"}), note,
+      el("p", {}, el("button", {id: "save", textContent: "Save (Enter)", onclick: save}))));
+}
+function robotSaid(d) { return "Checked. The robot said: " + (d.local_label ? `${d.local_label} (${d.local_conf == null ? "no confidence" : Math.round(d.local_conf * 100) + "%"})` : "nothing"); }
+async function save() {
+  if (busy || !cur) return; busy = true;
+  try {
+    const first = !cur.checked;
+    const r = await api("/sample/" + cur.sample_id, {...L, signals: [...L.signals], dog: undefined,
+      seen_dog_id: C.dogs.some(d => d.id === L.dog) ? L.dog : null});
+    if (first && cur.in_ruler) counter(done + 1, total);
+    const text = "Saved " + L.posture + ". " + robotSaid(r).replace("Checked. ", "");
+    cur.checked = true; if (at < ids.length - 1) at++;
+    await show(true); say(text);
+  } catch (e) { say("Not saved: " + e.message); } finally { busy = false; }
+}
+function showBurst() {
+  const input = el("input", {id: "action", maxLength: 40, value: cur.owner_action ?? cur.claude_action ?? ""}); input.setAttribute("aria-label", "action");
+  $("main").replaceChildren(el("div", {}, el("p", {textContent: `${cur.captured_at} · ${cur.reason}` + (cur.tag_text ? ` · tag: ${cur.tag_text}` : "")}),
+    el("div", {className: "frames"}, ...cur.frames.map(f => el("figure", {}, el("img", {src: base + "/image/" + f.sample_id, alt: "Frame " + f.burst_seq}), el("figcaption", {className: "muted", textContent: f.burst_seq})))),
+    el("p", {textContent: "Claude: " + (cur.claude_action ?? "not labeled yet")}), el("h2", {textContent: "action"}), input,
+    el("p", {}, el("button", {id: "save", textContent: "Save", onclick: saveBurst}))));
+}
+async function saveBurst() {
+  if (busy || !cur) return; busy = true;
+  try { await api("/burst/" + cur.burst_id, {action: $("action").value}); if (at < ids.length - 1) at++; await show(true); say("Saved."); }
+  catch (e) { say("Not saved: " + e.message); } finally { busy = false; }
+}
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || !cur) return;
+  const typing = e.target.tagName === "INPUT";
+  if (e.key === "Enter") { e.preventDefault(); return C.queue === "bursts" ? saveBurst() : save(); }
+  if (typing) return;
+  if (e.key === "ArrowRight" && at < ids.length - 1) { at++; return void show().catch(x => say(x.message)); }
+  if (e.key === "ArrowLeft" && at > 0) { at--; return void show().catch(x => say(x.message)); }
+  if (C.queue === "bursts") return;
+  if (/^[0-9]$/.test(e.key)) { setPosture(C.postures[(+e.key + 9) % 10]); draw(); }
+  if (e.key.toLowerCase() === "n") { notDog(); draw(); }
+});
+load().catch(e => say(e.message));
+</script></body></html>

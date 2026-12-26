@@ -1303,6 +1303,11 @@ async def websocket_device_endpoint(
                 from app.services import command_results
                 command_results.resolve_ack(device_id, message)
 
+            if msg_type == "photo_upload" and message.get("kind") == "frame_sample":   # Frame Feed v1 (F3)
+                from frame_feed.api import handle_photo_upload
+                await handle_photo_upload(device_id, manager.get_device_owner(device_id), message, websocket)
+                continue
+
             if msg_type == "photo_upload" and _identity_on():   # Dog Identity v1 (C4 / C7)
                 await _handle_photo_upload(device_id, message, websocket)
                 continue
@@ -2249,6 +2254,11 @@ async def websocket_generic_endpoint(
 
                 if msg_type in ("command_result", "photo_ready"):
                     await _handle_robot_command_result(identifier, message)
+                    continue
+
+                if msg_type == "photo_upload" and message.get("kind") == "frame_sample":   # Frame Feed v1 (F3)
+                    from frame_feed.api import handle_photo_upload
+                    await handle_photo_upload(identifier, manager.get_device_owner(identifier), message, websocket)
                     continue
 
                 if msg_type == "photo_upload" and _identity_on():   # Dog Identity v1 (C4 / C7)

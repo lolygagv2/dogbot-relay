@@ -11,6 +11,7 @@ from app.routers import activity, auth, device, dogs, events, media, metrics, mu
 from app.routers import ai, dog_settings, event_store, mission_drafts, replay, robot_control  # Dec 9 demo build (2026-11-06)
 from app.routers import robot_state as robot_state_routes  # ROBOT-STATE v2 (2026-11-19)
 from app.routers import dog_identity as dog_identity_routes  # Dog Identity v1 (2026-12-01), flag DOG_IDENTITY_ENABLED
+from frame_feed import api as frame_feed_api, review as frame_feed_review, store as frame_feed_store  # Frame Feed v1 (2026-12-26), flag FRAME_FEED_ENABLED
 
 # Configure logging
 logging.basicConfig(
@@ -64,6 +65,8 @@ app.include_router(mission_drafts.router)
 app.include_router(ai.router)
 app.include_router(robot_state_routes.router)
 app.include_router(dog_identity_routes.router)
+app.include_router(frame_feed_api.router)
+app.include_router(frame_feed_review.router)
 
 
 @app.get("/health", response_model=HealthResponse, tags=["Health"])
@@ -159,6 +162,18 @@ async def _photo_expiry_loop():
             logger.error(f"Photo expiry failed: {e}")
 
 
+async def _frame_feed_cap_loop():
+    """Frame Feed v1: hourly check of the 20 GB sample cap. Does nothing while FRAME_FEED_ENABLED is 0."""
+    import asyncio
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            if frame_feed_store.enabled():
+                await asyncio.get_running_loop().run_in_executor(None, frame_feed_store.enforce_cap)
+        except Exception as e:
+            logger.error(f"Frame Feed storage cap failed: {e}")
+
+
 async def _daily_cleanup_loop():
     """Run retention cleanup every 24h — the server restarts rarely, so
     startup-only pruning let tables grow unbounded between deploys."""
@@ -182,6 +197,8 @@ async def startup_event():
     _run_retention_cleanup()
     app.state.cleanup_task = asyncio.create_task(_daily_cleanup_loop())
     app.state.photo_expiry_task = asyncio.create_task(_photo_expiry_loop())
+    frame_feed_store.init_tables()
+    app.state.frame_feed_cap_task = asyncio.create_task(_frame_feed_cap_loop())
 
     # Relay contract fix 2026-07-12: collapse any same-name duplicate dog rows
     # that predate honoring the client-supplied id. Dry-run to log the plan,

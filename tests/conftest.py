@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 # Tests never open the real data/wimz.db.
 _IMPORT_DB_DIR = tempfile.mkdtemp(prefix="wimz-test-")
 os.environ["WIMZ_DB_PATH"] = os.path.join(_IMPORT_DB_DIR, "import.db")
+os.environ["FRAME_FEED_ENABLED"] = "0"   # tests turn it on themselves, whatever the live setting is
 os.environ.setdefault("INTERNAL_API_TOKEN", "test-internal-token")
 os.environ.setdefault("ADMIN_EMAILS", "admin@example.com")
 os.environ.setdefault("MCP_PUBLIC_BASE_URL", "http://127.0.0.1:8001")

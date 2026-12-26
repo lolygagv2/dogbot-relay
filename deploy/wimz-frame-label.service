@@ -1,0 +1,16 @@
+[Unit]
+Description=WIM-Z Frame Feed label job (Claude labels new samples; exits at once while FRAME_FEED_ENABLED=0)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Match the user, WorkingDirectory and venv path used by wimz-relay.service.
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/wimz-relay
+ExecStart=/home/ubuntu/wimz-relay/venv/bin/python -m frame_feed.label_job
+# a batch may take up to 26 hours
+TimeoutStartSec=infinity
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true

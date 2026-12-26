@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly WIM-Z Frame Feed label job
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

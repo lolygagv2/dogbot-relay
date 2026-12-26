@@ -119,8 +119,17 @@ class Settings(BaseSettings):
     # returns exactly what it returned before; new tools unlisted, new app endpoints feature_disabled.
     dog_identity_enabled: bool = False
 
+    # Frame Feed v1 (contract 1.0, 2026-12-26), package frame_feed. Off (0) = uploads acknowledged and
+    # discarded, endpoints feature_disabled, label job exits, review page 404, status payload unchanged.
+    frame_feed_enabled: bool = False
+    frame_label_anthropic_api_key: str = ""   # empty = anthropic_api_key
+    frame_label_model: str = "claude-sonnet-5-6"
+    frame_review_user: str = ""
+    frame_review_password: str = ""
+    frame_review_owner_ids: str = ""          # comma-separated user ids
+
     class Config:
-        env_file = ".env"
+        env_file = (".env", "frame_feed.env.local")   # the second: Frame Feed settings, git-ignored
         env_file_encoding = "utf-8"
 
 
