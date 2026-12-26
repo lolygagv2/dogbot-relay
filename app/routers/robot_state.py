@@ -41,7 +41,9 @@ def _check_device(actor: Actor, device_id: str) -> str:
 @router.get("/{device_id}/state")
 async def get_state(device_id: str, actor: Actor = Depends(resolve_actor)):
     _check_device(actor, device_id)
-    return robot_state.public(device_id)
+    from app.services import event_store
+    # L3 (2026-12-26): events from this robot the relay refused, per type (count, last reason / time)
+    return {**robot_state.public(device_id), "event_rejections": event_store.get_rejections(device_id)}
 
 
 @router.post("/{device_id}/selected_dog")

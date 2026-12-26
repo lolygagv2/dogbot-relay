@@ -1,0 +1,33 @@
+{
+  "_comment": "L6 (2026-12-26): one valid robot event row per event type, shared by the relay and robot repos. The relay's tests/test_event_samples.py checks that validate_event accepts every row; the robot copies this file and checks that its emitters produce rows with the same keys. Change both repos together. music is the fixed (action start / stop) shape; the old {start, end, track} row is accepted only until every robot runs the fixed build. departure / arrival are retired and have no sample; dog_override / dog_scan / name_call (Dog Identity, behind DOG_IDENTITY_ENABLED) are not covered here.",
+  "samples": [
+    {"event_id": "sample-bark-1", "type": "bark_episode", "dog_id": "dog_t1", "ts": "2026-12-24T22:32:56.517Z", "duration_s": 24.5,
+     "data": {"start": "2026-12-24T22:32:56.517Z", "end": "2026-12-24T22:33:21.039Z", "bark_count": 9, "peak_db": -5.1, "severity": "med", "id_method": "session"}},
+    {"event_id": "sample-intervention-1", "type": "intervention", "dog_id": "dog_t1", "ts": "2026-12-24T21:23:57.570Z",
+     "data": {"time": "2026-12-24T21:23:57.540Z", "sg_level": 4, "kind": "music", "music_played": true, "episode_id": "sample-bark-1", "result": "no_quiet", "id_method": "session"}},
+    {"event_id": "sample-settle-1", "type": "settle", "dog_id": "dog_t1", "ts": "2026-12-24T21:39:13.347Z",
+     "data": {"time": "2026-12-24T21:39:13.347Z", "episode_id": "sample-bark-1", "seconds_since_last_intervention": 835, "calm_seconds": 300, "id_method": "session"}},
+    {"event_id": "sample-pacing-1", "type": "pacing", "dog_id": "dog_t1", "ts": "2026-12-24T20:10:00.000Z", "duration_s": 95,
+     "data": {"zone": "door"}},
+    {"event_id": "sample-treat-1", "type": "treat", "dog_id": "dog_t1", "ts": "2026-12-24T22:38:42.948Z",
+     "data": {"time": "2026-12-24T22:38:42.948Z", "source": "auto", "command_id": null, "reason": "coaching_reward", "count": 1, "id_method": "session"}},
+    {"event_id": "sample-music-start-1", "type": "music", "dog_id": "dog_t1", "ts": "2026-12-24T21:25:13.456Z",
+     "data": {"action": "start", "track": "default/mozart_piano.mp3", "track_class": "calming", "trigger": "silent_guardian", "id_method": "session"}},
+    {"event_id": "sample-music-stop-1", "type": "music", "dog_id": "dog_t1", "ts": "2026-12-24T21:31:03.531Z", "duration_s": 350.1,
+     "data": {"action": "stop", "track": "default/mozart_piano.mp3", "track_class": "calming", "trigger": "silent_guardian", "id_method": "session"}},
+    {"event_id": "sample-mission-1", "type": "mission_run", "dog_id": "dog_t1", "ts": "2026-12-20T21:12:21.726Z",
+     "data": {"mission_id": "silent_guardian", "run_id": 30, "start": "2026-12-20T19:57:21.715Z", "end": "2026-12-20T21:12:21.726Z", "result": "success", "rewards_given": 0, "reason": "duration_elapsed", "kind": "mode"}},
+    {"event_id": "sample-status-1", "type": "status", "dog_id": null, "ts": "2026-12-24T22:40:00.000Z",
+     "data": {"battery": 100, "mode": "idle", "asleep": false, "selected_dog_id": "dog_t1", "selected_dog_changed_locally": false, "session_dog_id": null, "treats_remaining": 31, "docked": false, "light_level": 7}},
+    {"event_id": "sample-mode-1", "type": "mode_change", "dog_id": null, "ts": "2026-12-24T19:00:00.000Z",
+     "data": {"mode": "silent_guardian", "previous_mode": "idle", "session_dog_id": "dog_t1", "source": "robot", "reason": "schedule", "command_id": null}},
+    {"event_id": "sample-coach-1", "type": "coach_session", "dog_id": "dog_t1", "ts": "2026-12-24T22:38:28.312Z", "duration_s": 35.532,
+     "data": {"cues": 1, "successes": 1, "tricks": ["sit"], "end_reason": "app", "treats": 1, "end": "2026-12-24T22:39:03.844Z", "id_method": "session"}},
+    {"event_id": "sample-trick-1", "type": "trick_attempt", "dog_id": "dog_t1", "ts": "2026-12-24T22:38:41.311Z",
+     "data": {"time": "2026-12-24T22:38:41.311Z", "cue": "sit", "result": "success", "confidence": 0.98, "attempt": 1, "behavior": "sit", "session_id": "sample-coach-1", "id_method": "session"}},
+    {"event_id": "sample-plug-1", "type": "smart_plug", "dog_id": "dog_t1", "ts": "2026-12-24T21:40:00.000Z",
+     "data": {"on": true, "reason": "sg_level", "level": 2, "alias": "Wall bearer", "owner": "robot"}},
+    {"event_id": "sample-ultrasonic-1", "type": "ultrasonic", "dog_id": "dog_t1", "ts": "2026-12-24T21:20:00.000Z",
+     "data": {"cause": "sg", "sg_level": 3, "episode_id": "sample-bark-1", "freq_hz": 25000, "level_pct": 80, "duration_s": 3}}
+  ]
+}

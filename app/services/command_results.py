@@ -64,6 +64,40 @@ def resolve(command_id: str, payload: dict) -> Optional[dict]:
     return meta or None
 
 
+# Commands the robot answers with command_ack instead of command_result (L5, 2026-12-26).
+ACK_COMMANDS = {"audio_volume"}
+
+
+def resolve_ack(device_id: str, message: dict) -> Optional[dict]:
+    """A robot command_ack for a relay-sent ACK_COMMANDS command becomes its command_result.
+    Matched by command_id; an ack without one resolves this robot's oldest pending command of the
+    ack's command name. Returns the meta when one was resolved, else None (the ack was for the app)."""
+    cid = message.get("command_id")
+    meta = _meta.get(cid) if cid else None
+    if meta is None and not cid:
+        name = message.get("command")
+        waiting = [(m["sent_at"], c) for c, m in _meta.items()
+                   if m.get("device_id") == device_id and m.get("command") == name and c in _pending]
+        if waiting:
+            cid = min(waiting)[1]
+            meta = _meta[cid]
+    if meta is None or meta.get("command") not in ACK_COMMANDS or cid not in _pending:
+        return None
+    # robot ack (2026-12-26): {type, command, success, command_id (echoed), volume (the level in force
+    # after the command, clamped 0-100; on failure the level kept)}; failure adds error: invalid_value,
+    # not_applied, or the exception text
+    err = message.get("error")
+    ok = message.get("success", message.get("ok", True)) is not False and not err
+    result = dict(message["result"]) if isinstance(message.get("result"), dict) else {}
+    vol = message.get("volume")
+    if isinstance(vol, (int, float)) and not isinstance(vol, bool):
+        result["volume"] = vol
+    if not ok and not err:
+        err = "not_applied"
+    return resolve(cid, {"success": ok, "result": result or None, "error": str(err)[:200] if err else None,
+                         "timestamp": message.get("timestamp")})
+
+
 def is_interim(payload: dict) -> bool:
     r = payload.get("result")
     return isinstance(r, dict) and r.get("deferred") is True

@@ -38,13 +38,13 @@ MOVE_ACTIONS: dict[str, tuple[str, int, int, int]] = {
 # What each actor kind may ask for. "relay" = the relay's own internal callers (not reachable
 # over HTTP); since the departure triggers went (2026-11-18) only speak() uses it.
 ACTOR_ALLOWED: dict[str, set[str]] = {
-    "app":       {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "take_photo", "standby", "run_trick", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep"},
-    "admin":     {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "take_photo", "standby", "run_trick", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep"},
-    "agent":     {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "take_photo", "standby", "run_trick", "play_tts", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep"},
+    "app":       {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "take_photo", "standby", "run_trick", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep", "set_volume"},
+    "admin":     {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "take_photo", "standby", "run_trick", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep", "set_volume"},
+    "agent":     {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "take_photo", "standby", "run_trick", "play_tts", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep", "set_volume"},
     # PHOTO ACCESS (2026-11-06): connectors may take a still (camera scope, enforced by the MCP
     # server) — never with HUD, max one per 0.5 s per assistant. (Quiet hours no longer apply:
     # since 2026-11-07 they suppress only music, proactive speech and non-urgent pushes.)
-    "connector": {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "standby", "run_trick", "take_photo", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep"},
+    "connector": {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "standby", "run_trick", "take_photo", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep", "set_volume"},
     # play_tts for "relay" = speak(): the URL is always a relay-made WIM-Z voice clip.
     "relay":     {"start_mission", "play_music", "play_tts"},
 }
@@ -55,6 +55,12 @@ IDENTITY_ALLOWED: dict[str, set[str]] = {
     "app": {"clear_dog_override"}, "admin": {"clear_dog_override"},
     "connector": {"set_dog_override", "clear_dog_override", "scan_for_dogs", "look_at", "name_call"},
 }
+
+# set_volume (L5, 2026-12-26): the robot's speaker volume, sent as audio_volume {volume} (the frame the
+# app already sends; never the robot's own set_volume, which takes 0.0-1.0). The robot answers with
+# command_ack {success, command_id, volume, error}, not command_result; the WS handler turns that ack
+# into the result (command_results.resolve_ack). It does not wake a sleeping robot (NO_WAKE_COMMANDS).
+VOLUME_MIN, VOLUME_MAX = 0, 100
 
 MOVE_WAIT_S = 8   # callers wait this long for the step's command_result
 LISTEN_MAX_S = 15   # listen: record 1-15 s; the clip is kept 1 hour (media_files.AUDIO_TTL_S)
@@ -295,6 +301,24 @@ def ultrasonic_tool_result(res: dict) -> dict:
 LOOK_ACTIONS = {"pan_left", "pan_right", "tilt_up", "tilt_down", "center"}
 LOOK_MIN_DEG, LOOK_MAX_DEG, LOOK_DEFAULT_DEG = 5, 45, 15
 LOOK_WAIT_S = 6   # the robot answers within 5 s
+
+
+def volume_tool_result(volume: int, res: dict) -> dict:
+    """Shape a set_volume dispatch() result for the set_volume tools."""
+    if res.get("simulated"):
+        return {"ok": False, "reason": "robot_offline_demo", "simulated": True}
+    r = res.get("result") or {}
+    out: dict[str, Any] = {"ok": r.get("success") is True, "volume": volume, "command_id": res.get("command_id")}
+    inner = r.get("result") if isinstance(r.get("result"), dict) else {}
+    if isinstance(inner.get("volume"), (int, float)) and not isinstance(inner.get("volume"), bool):
+        out["volume"] = inner["volume"]
+    if not out["ok"]:
+        err = r.get("error")
+        err = err.get("code") if isinstance(err, dict) else err
+        out["error"] = str(err or "not_applied")[:200]   # invalid_value, not_applied, or the robot's exception text
+        out["refused"] = True
+        out["reason"] = out["error"]
+    return out
 
 
 def look_tool_result(action: str, res: dict) -> dict:
@@ -579,6 +603,12 @@ def build_robot_message(command: str, data: dict, actor: Actor, dog_id: str) -> 
             from app.database import get_dog_by_id
             out = ("name_call", {"dog_id": dog_id, "dog_name": (get_dog_by_id(dog_id) or {}).get("name") or "",
                                  "fallback_url": url})
+        case "set_volume":
+            vol = data.get("volume")
+            if isinstance(vol, bool) or not isinstance(vol, int) or not VOLUME_MIN <= vol <= VOLUME_MAX:
+                raise HTTPException(status_code=422, detail={"code": "invalid_value", "field": "volume",
+                                                             "value": vol, "min": VOLUME_MIN, "max": VOLUME_MAX})
+            out = ("audio_volume", {"volume": vol})
         case "run_trick":
             trick = str(data.get("trick") or "")[:64]
             if trick not in KNOWN_TRICKS:

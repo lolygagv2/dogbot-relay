@@ -38,7 +38,10 @@ NO_WAKE_COMMANDS = {"set_sleep", "select_dog", "download_song",
                     # robot as they are, so opening the app does not wake it.
                     "sg_config", "reload_dogs",
                     # Dog Identity v1: an override is like a dog selection; it never wakes the robot
-                    "set_dog_override", "clear_dog_override"}
+                    "set_dog_override", "clear_dog_override",
+                    # L5 (2026-12-26): the robot sets its volume while asleep (its passive list,
+                    # sleep_manager.py), so neither side wakes it for a volume change
+                    "audio_volume"}
 # smart_plug wakes the robot except for the app's status check on reopen.
 NO_WAKE_ACTIONS = {"smart_plug": {"status"}}
 DRIVE_COMMANDS = {"motor", "servo", "pan_tilt"}

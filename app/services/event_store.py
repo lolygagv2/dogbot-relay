@@ -105,6 +105,28 @@ def log_rejected(device_id: Optional[str], raw: Any, reason: str) -> None:
     data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
     logger.warning(f"[EVENTS-REJECTED] {device_id}: type={raw.get('type')!r} reason={reason!r} "
                    f"data_keys={sorted(data)} event={body[:800]}")
+    if device_id:
+        try:
+            record_rejection(device_id, str(raw.get("type") or "")[:64], reason)
+        except Exception as e:   # counting must never break ingest
+            logger.error(f"[EVENTS-REJECTED] count not stored for {device_id}: {e}")
+
+
+# L1: devices whose old-shape music row was already logged (in-process; one line per device)
+_legacy_music_seen: set[str] = set()
+
+
+def record_rejection(device_id: str, etype: str, reason: str) -> None:
+    """L3 (2026-12-26): one counter per device and event type, with the last reason and time,
+    kept in `event_rejections` so it survives restarts."""
+    from app.database import record_event_rejection
+    record_event_rejection(device_id, etype, str(reason)[:200])
+
+
+def get_rejections(device_id: Optional[str]) -> dict:
+    """{type: {count, last_reason, last_at, first_at}} for one device ({} when none)."""
+    from app.database import get_event_rejections
+    return get_event_rejections(device_id) if device_id else {}
 
 
 def validate_event(ev: dict) -> tuple[Optional[dict], Optional[str]]:
@@ -156,6 +178,21 @@ def validate_event(ev: dict) -> tuple[Optional[dict], Optional[str]]:
             except (TypeError, ValueError):
                 return None, "treat data.count must be an integer"
     elif etype == "music":
+        legacy = False
+        if data.get("action") is None and "start" in data and "end" in data:
+            # L1 (2026-12-26): the robot's old row {start, end, track_class, track} (one row per
+            # playback, sent when it stops) is stored as a stop row. Remove once every robot runs
+            # the fixed build (it sends action start / stop).
+            t0, t1 = normalize_ts(data.get("start")), normalize_ts(data.get("end"))
+            if t0 is None or t1 is None:
+                return None, "music data.start / data.end unparsable"
+            played = (t1 - t0).total_seconds()
+            if played < 0 or played > 86400:
+                return None, "music data.end - data.start out of range"
+            data["action"], data["trigger"] = "stop", "legacy"
+            if duration is None:
+                duration = played
+            legacy = True
         if data.get("action") not in ("start", "stop"):
             return None, "music requires data.action start|stop"
         if not data.get("track"):
@@ -235,6 +272,7 @@ def validate_event(ev: dict) -> tuple[Optional[dict], Optional[str]]:
         "_dt": dt,
         "duration_s": duration,
         "data": data,
+        **({"_legacy_music": True} if etype == "music" and legacy else {}),
     }, None
 
 
@@ -294,6 +332,10 @@ async def ingest_events(
             result["rejected"].append({"event_id": str((raw or {}).get("event_id", "")), "reason": reason})
             log_rejected(device_id, raw, reason)
             continue
+        if ev.pop("_legacy_music", False) and device_id not in _legacy_music_seen:
+            _legacy_music_seen.add(device_id)
+            logger.warning(f"[EVENTS-LEGACY] {device_id}: old music row shape {{start, end, track}} arrived; "
+                           f"stored as action stop, trigger legacy (logged once per device per process)")
         if dog_id_override:
             ev["dog_id"] = dog_id_override
         if ev["type"] == "mode_change" and source != "replay":
@@ -731,34 +773,65 @@ def cue_rates(cues: int, successes: int) -> dict:
     return {"success_rate": round(successes / cues, 2), "success_pct": round(100 * successes / cues)}
 
 
+DUPLICATE_INTERVENTION_S = 1.0
+
+
+def drop_duplicate_interventions(rows: list[dict]) -> list[dict]:
+    """L7 (2026-12-26): the robot sent two intervention rows for one action, ~20 ms apart (seen
+    Dec 24: kind music no_quiet at .540, then kind treat quiet at .563, same episode_id). Drop an
+    intervention whose data.time is less than 1 s before another intervention of the same episode;
+    the later row (the robot's last action) is kept. Rows without data.time or episode_id stay."""
+    keyed: dict[str, list[tuple[datetime, int]]] = {}
+    for i, r in enumerate(rows):
+        if r["type"] != "intervention":
+            continue
+        ep, t = r["data"].get("episode_id"), normalize_ts(r["data"].get("time"))
+        if ep and t is not None:
+            keyed.setdefault(str(ep), []).append((t, i))
+    drop: set[int] = set()
+    for items in keyed.values():
+        items.sort()
+        for (t, i), (t_next, _) in zip(items, items[1:]):
+            if (t_next - t).total_seconds() < DUPLICATE_INTERVENTION_S:
+                drop.add(i)
+    return [r for i, r in enumerate(rows) if i not in drop] if drop else rows
+
+
 def compute_daily_summary(dog_id: str, date_str: str) -> dict:
     tz = settings_service.get_timezone(dog_id)
     rows = list_events(dog_id, local_date=date_str, limit=20000, order="asc")
     from app.services import dog_identity
     # dog_override / dog_scan / name_call (Dog Identity v1) are counted in no day-summary total
     rows = [r for r in rows if r["type"] not in NOT_ROLLED_UP and r["type"] not in dog_identity.IDENTITY_EVENT_TYPES]
+    rows = drop_duplicate_interventions(rows)
 
     counts = {t: 0 for t in EVENT_TYPES if t not in NOT_ROLLED_UP}
     totals: dict[str, Any] = {
-        "bark_s": 0.0, "pacing_s": 0.0, "music_s": 0.0, "treats": 0,
-        "interventions_by_kind": {}, "missions_success": 0, "missions_fail": 0,
+        "bark_s": 0.0, "pacing_s": 0.0, "music_s": 0.0, "music_by_trigger": {}, "treats": 0,
+        "interventions_by_kind": {}, "interventions_music_played": 0, "missions_success": 0, "missions_fail": 0,
         "cues": 0, "cue_successes": 0, "cues_by_trick": {},
     }
     session_s = 0.0
     for r in rows:
-        counts[r["type"]] = counts.get(r["type"], 0) + 1
         d, dur = r["data"], r["duration_s"] or 0.0
+        # L2 (2026-12-26): one play = its stop row; a start row is not counted again
+        if not (r["type"] == "music" and d.get("action") != "stop"):
+            counts[r["type"]] = counts.get(r["type"], 0) + 1
         if r["type"] == "bark_episode":
             totals["bark_s"] += dur
         elif r["type"] == "pacing":
             totals["pacing_s"] += dur
         elif r["type"] == "music" and d.get("action") == "stop":
             totals["music_s"] += dur
+            trig = str(d.get("trigger") or "unknown")[:32]
+            totals["music_by_trigger"][trig] = totals["music_by_trigger"].get(trig, 0.0) + dur
         elif r["type"] == "treat":
             totals["treats"] += int(d.get("count", 1) or 1)
         elif r["type"] == "intervention":
             k = str(d.get("kind"))
             totals["interventions_by_kind"][k] = totals["interventions_by_kind"].get(k, 0) + 1
+            if d.get("music_played") is True:   # L7: the robot started a track during this intervention
+                totals["interventions_music_played"] += 1
         elif r["type"] == "mission_run":
             if d.get("result") == "success":
                 totals["missions_success"] += 1
@@ -848,6 +921,7 @@ def compute_daily_summary(dog_id: str, date_str: str) -> dict:
     totals.update(cue_rates(totals["cues"], totals["cue_successes"]))
     for k in ("bark_s", "pacing_s", "music_s"):
         totals[k] = round(totals[k])
+    totals["music_by_trigger"] = {k: round(v) for k, v in totals["music_by_trigger"].items()}
     if dog_identity.enabled():
         _identity_treat_totals(dog_id, date_str, rows, totals)
 
@@ -879,7 +953,10 @@ def get_summary(dog_id: str, date_str: str, refresh: bool = False) -> dict:
     row = None if refresh else get_daily_summary_row(dog_id, date_str)
     # a cached roll-up made with the Dog Identity flag in the other position is recomputed
     flag_matches = row is not None and ("treats_intended" in row["summary"].get("totals", {})) == dog_identity.enabled()
-    if row and flag_matches and not row["dirty"] and not row["summary"].get("mode_running"):
+    # a roll-up cached before L2 / L7 (2026-12-26: one count per play, music_by_trigger, duplicate
+    # interventions dropped) is recomputed once
+    current_shape = row is not None and "music_by_trigger" in row["summary"].get("totals", {})
+    if row and flag_matches and current_shape and not row["dirty"] and not row["summary"].get("mode_running"):
         return row["summary"]
     summary = compute_daily_summary(dog_id, date_str)
     upsert_daily_summary(dog_id, date_str, summary["tz"], summary, summary["event_count"],

@@ -25,6 +25,7 @@ from app.services.robot_control import SELECT_DOG_DESCRIPTION, select_dog_for_ow
 from app.services.robot_control import SMART_PLUG_ASSISTANT_ACTIONS, SMART_PLUG_WAIT_S, smart_plug_tool_result
 from app.services.robot_control import (LOOK_ACTIONS, LOOK_WAIT_S, ULTRASONIC_STYLES, ULTRASONIC_WAIT_S,
                                         look_tool_result, ultrasonic_tool_result)
+from app.services.robot_control import VOLUME_MAX, VOLUME_MIN, volume_tool_result
 from app.services import schedule_tools, settings_tools
 from app.models import BARK_SEVERITIES, MUSIC_MODES, MUSIC_TRIGGER_KINDS
 
@@ -57,11 +58,11 @@ TOOLS: list[dict] = [
     {"name": "get_dogs", "description": "List the owner's dogs (dog_id, name, breed).",
      "input_schema": _schema({}, [])},
     {"name": "get_day_summary",
-     "description": "Daily roll-up for a dog: counts per event type, totals (bark seconds, treats vs cap, sg_s = time on guard in seconds), time-to-settle stats, top bark episodes. date: YYYY-MM-DD, today or yesterday.",
+     "description": "Daily roll-up for a dog: counts per event type, totals (bark seconds, treats vs cap, sg_s = time on guard in seconds), time-to-settle stats, top bark episodes. counts.music = tracks played; music_by_trigger = music seconds per trigger. interventions_by_kind counts each intervention by the robot's last action; interventions_music_played = interventions where a track started. date: YYYY-MM-DD, today or yesterday.",
      "input_schema": _schema({"dog_id": _str("dog id"), "date": _str("YYYY-MM-DD | today | yesterday")}, ["dog_id", "date"]),
      "strict": True},
     {"name": "get_events",
-     "description": "Recent events for a dog, newest first. type is one of bark_episode, intervention, settle, pacing, treat, music, mission_run, coach_session, trick_attempt, smart_plug, ultrasonic, status or empty for all.",
+     "description": "Recent events for a dog, newest first. type is one of bark_episode, intervention, settle, pacing, treat, music, mission_run, coach_session, trick_attempt, smart_plug, ultrasonic, status or empty for all. intervention data.kind is the robot's last action; data.music_played says whether a track started.",
      "input_schema": _schema({"dog_id": _str("dog id"), "type": _str("event type or empty string"),
                               "limit": {"type": "integer", "description": "1-50"}}, ["dog_id", "type", "limit"]),
      "strict": True},
@@ -75,7 +76,7 @@ TOOLS: list[dict] = [
      "input_schema": _schema({"dog_id": _str("dog id"), "start": _str("HH:MM"), "end": _str("HH:MM")},
                              ["dog_id", "start", "end"]), "strict": True},
     {"name": "set_music",
-     "description": "Change the calming-music plan. enabled turns all music on/off; volume 0-100 for every trigger. To add or change one trigger, name it with its fields (omitted fields keep their value): on_mode_start (mode silent_guardian|coach, delay_s 0-3600 after the mode starts), after_treat (every_n 1-50 treats within a rolling `minutes` 1-240 window), on_bark_episode (min_severity low|med|high), at_time (time HH:MM local, daily). Any trigger takes track (a song id, e.g. song_calm_01) and duration_min 1-480. remove=true switches the trigger off. The robot runs the triggers; there is no departure or arrival trigger.",
+     "description": "Change the calming-music plan. enabled turns all music on/off; volume 0-100 applies only to plan-trigger music and Silent Guardian's level-4 music (for the speaker volume of everything else use set_volume). To add or change one trigger, name it with its fields (omitted fields keep their value): on_mode_start (mode silent_guardian|coach, delay_s 0-3600 after the mode starts), after_treat (every_n 1-50 treats within a rolling `minutes` 1-240 window), on_bark_episode (min_severity low|med|high), at_time (time HH:MM local, daily). Any trigger takes track (a song id, e.g. song_calm_01) and duration_min 1-480. remove=true switches the trigger off. The robot runs the triggers; there is no departure or arrival trigger.",
      "input_schema": {"type": "object", "properties": {
          "dog_id": _str("dog id"),
          "enabled": {"type": "boolean", "description": "all music on/off; omit to keep"},
@@ -170,6 +171,11 @@ TOOLS: list[dict] = [
                                          "description": "forward/backward: 5-30 cm (use 15 if unsure); turn_left/turn_right: 15-90 degrees (use 30 if unsure)"}},
                              ["dog_id", "action", "amount"]),
      "strict": True},
+    {"name": "set_volume",   # not strict (strict cap 20)
+     "description": "Set the robot's speaker volume 0-100 (speech, sounds and music; same as the app's volume control). Does not wake a sleeping robot. The music plan's volume (set_music) is separate.",
+     "input_schema": {"type": "object", "properties": {
+         "dog_id": _str("dog id"), "volume": {"type": "integer", "description": "0-100"}},
+         "required": ["dog_id", "volume"]}},
     # Not strict (strict cap 20).
     {"name": "look", "description": "Turn the camera one small step without moving the robot: pan_left, pan_right, tilt_up, tilt_down or center. degrees 5-45 (default 15). Take a photo, look, take a photo. gimbal_busy: the owner is steering it or the robot is moving; wait.",
      "input_schema": {"type": "object", "properties": {
@@ -350,6 +356,11 @@ async def _run(ctx: ToolContext, name: str, a: dict) -> dict:
             return await schedule_tools.schedule_mission(c, dog_id, a["type"], a["time"], a.get("days") or [],
                                                          a.get("duration_min"), a.get("name") or None,
                                                          date=a.get("date") or None)
+        if name == "set_volume":
+            vol = a.get("volume")
+            if isinstance(vol, bool) or not isinstance(vol, int) or not VOLUME_MIN <= vol <= VOLUME_MAX:
+                return {"ok": False, "refused": True, "reason": "invalid_value", "min": VOLUME_MIN, "max": VOLUME_MAX}
+            return volume_tool_result(vol, await c.command(dog_id, "set_volume", {"volume": vol}))
         if name == "look":
             action = str(a.get("action") or "")
             if action not in LOOK_ACTIONS:

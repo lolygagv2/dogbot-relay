@@ -1297,6 +1297,11 @@ async def websocket_device_endpoint(
             if msg_type in ("command_result", "photo_ready"):
                 await _handle_robot_command_result(device_id, message)
                 continue
+            if msg_type == "command_ack":
+                # L5: an ack for a relay-sent audio_volume (set_volume) wakes its waiter; the ack is
+                # still routed on to the owner's apps below, as before
+                from app.services import command_results
+                command_results.resolve_ack(device_id, message)
 
             if msg_type == "photo_upload" and _identity_on():   # Dog Identity v1 (C4 / C7)
                 await _handle_photo_upload(device_id, message, websocket)

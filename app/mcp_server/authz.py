@@ -48,7 +48,7 @@ TOOL_SCOPES = {
     "get_missions": "read", "get_robot_status": "read",
     "set_quiet_hours": "settings", "set_music": "settings", "set_sg_sensitivity": "settings", "set_silent_guardian": "settings",
     "set_treat_schedule": "settings", "set_notify_rule": "settings", "set_coach": "settings", "set_smart_plug": "settings",
-    "set_sleep": "settings", "select_dog": "settings",
+    "set_sleep": "settings", "select_dog": "settings", "set_volume": "settings",
     "get_trick_history": "read",
     "get_schedule": "missions", "schedule_mission": "missions", "cancel_mission": "missions",
     "give_treat": "physical", "go_to": "physical", "move": "physical", "speak": "physical", "look": "physical",

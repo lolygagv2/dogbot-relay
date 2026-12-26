@@ -198,7 +198,10 @@ def _robot_reply(res: dict) -> dict:
     if r.get("success") is not True:
         err = r.get("error")
         code = err.get("code") if isinstance(err, dict) else err
-        raise di.refusal(str(code or "robot_refused")[:64], 409)
+        # L4 (2026-12-26): the robot's message rides along as detail (e.g. why a scan failed)
+        msg = err.get("message") if isinstance(err, dict) else None
+        extra = {"detail": str(msg)[:200]} if msg else {}
+        raise di.refusal(str(code or "robot_refused")[:64], 409, **extra)
     return r.get("result") if isinstance(r.get("result"), dict) else {}
 
 

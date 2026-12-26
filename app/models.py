@@ -735,6 +735,7 @@ class CommandRequest(BaseModel):
         "take_photo", "standby", "run_trick", "listen", "play_tts",  # play_tts: voice agent only (allowlist)
         "schedule_sync", "smart_plug", "ultrasonic", "look",
         "set_sleep",   # ROBOT-STATE v2 (2026-11-19): data {asleep: bool}; sleep is not a mode
+        "set_volume",  # L5 (2026-12-26): data {volume: 0-100} -> robot audio_volume
     ]
     data: dict = Field(default_factory=dict)
     device_id: Optional[str] = None

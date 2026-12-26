@@ -193,7 +193,10 @@ def test_h1_h2_over_http(robot):
     r = c.post(f"/api/devices/{DEV}/selected_dog", json={"dog_id": BEZIK}, headers=h)
     assert r.status_code == 200 and r.json()["selected_dog_id"] == BEZIK
     g = c.get(f"/api/devices/{DEV}/state", headers=h)
-    assert g.status_code == 200 and g.json() == r.json()
+    # the state object, plus L3's event_rejections (GET only)
+    assert g.status_code == 200
+    got = g.json()
+    assert got.pop("event_rejections") == {} and got == r.json()
     other = {"Authorization": f"Bearer {create_access_token({'sub': 'user_t2'})}"}
     assert c.get(f"/api/devices/{DEV}/state", headers=other).status_code == 404
 

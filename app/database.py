@@ -768,7 +768,42 @@ def init_db():
             )
         """)
 
+        # L3 (2026-12-26): events the relay refused, counted per robot and event type, so a
+        # robot / relay shape mismatch shows in GET /api/devices/{device}/state and get_robot_status.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS event_rejections (
+                device_id   TEXT NOT NULL,
+                type        TEXT NOT NULL,
+                count       INTEGER NOT NULL DEFAULT 0,
+                last_reason TEXT,
+                last_at     TEXT NOT NULL,
+                first_at    TEXT NOT NULL,
+                PRIMARY KEY (device_id, type)
+            )
+        """)
+
         conn.commit()
+
+
+def record_event_rejection(device_id: str, etype: str, reason: str) -> None:
+    """Count one refused event for (device_id, type); keeps the last reason and time."""
+    now = datetime.now(timezone.utc).isoformat()
+    with db_connection() as conn:
+        conn.execute(
+            "INSERT INTO event_rejections (device_id, type, count, last_reason, last_at, first_at) "
+            "VALUES (?, ?, 1, ?, ?, ?) ON CONFLICT(device_id, type) DO UPDATE SET "
+            "count = count + 1, last_reason = excluded.last_reason, last_at = excluded.last_at",
+            (device_id, etype, reason, now, now))
+        conn.commit()
+
+
+def get_event_rejections(device_id: str) -> dict:
+    """{type: {count, last_reason, last_at, first_at}} for one robot."""
+    with db_connection() as conn:
+        rows = conn.execute("SELECT type, count, last_reason, last_at, first_at FROM event_rejections "
+                            "WHERE device_id = ? ORDER BY type", (device_id,)).fetchall()
+    return {r["type"]: {"count": r["count"], "last_reason": r["last_reason"], "last_at": r["last_at"],
+                        "first_at": r["first_at"]} for r in rows}
 
 
 def get_replay_seqs() -> dict[str, int]:

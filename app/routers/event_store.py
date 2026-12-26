@@ -180,6 +180,8 @@ async def get_dog_status(dog_id: str, actor: Actor = Depends(resolve_actor)):
         "quiet_hours": {"enabled": qh.enabled, "start": qh.start, "end": qh.end,
                         "active": settings_service.in_quiet_hours(dog_id)},
         "timezone": settings_service.get_value(dog_id, "timezone"),
+        # L3 (2026-12-26): events from this robot the relay refused, per type
+        "event_rejections": event_store.get_rejections(status_device),
         # "Barking down X% vs last week": today so far vs last week's average day to the same
         # time (replay clock during a replay); None when last week has nothing to compare with
         "bark_vs_last_week": event_store.bark_vs_last_week(

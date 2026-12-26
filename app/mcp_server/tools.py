@@ -1,7 +1,7 @@
 """MCP tools exposed to outside assistants (Dec 9 demo build, 2026-11-06).
 
 Read tools: get_dogs, get_day_summary, get_events, get_trend, get_trick_history, get_missions, get_robot_status, get_schedule
-Control tools: set_quiet_hours, set_music, set_sg_sensitivity, set_silent_guardian, set_coach, select_dog, set_smart_plug, set_treat_schedule, set_notify_rule, schedule_mission, cancel_mission, give_treat, go_to, move, look, speak
+Control tools: set_quiet_hours, set_music, set_sg_sensitivity, set_silent_guardian, set_coach, select_dog, set_smart_plug, set_volume, set_treat_schedule, set_notify_rule, schedule_mission, cancel_mission, give_treat, go_to, move, look, speak
 Media tools: get_event_photo (photos), take_photo (camera), listen (listen)
 Ultrasonic: play_ultrasonic (opt-in ultrasonic scope; only when the owner asks)
 
@@ -31,7 +31,8 @@ from app.services.relay_client import RelayClient, RelayError, RelayRefusal
 from app.services.robot_control import MOVE_ACTIONS as _MOVE_SPEC, MOVE_WAIT_S, move_tool_result as _move_result
 from app.services.robot_control import LISTEN_EXTRA_WAIT_S, LISTEN_MAX_S, listen_tool_result
 from app.services.robot_control import coach_mode_command, coach_mode_tool_result, sg_mode_command, sg_mode_tool_result
-from app.services.robot_control import select_dog_for_owner, sleep_tool_result
+from app.services.robot_control import select_dog_for_owner, sleep_tool_result, volume_tool_result
+from app.services.robot_control import VOLUME_MAX, VOLUME_MIN
 from app.services.robot_control import SMART_PLUG_ASSISTANT_ACTIONS, SMART_PLUG_WAIT_S, smart_plug_tool_result
 from app.services.robot_control import (LOOK_ACTIONS, LOOK_WAIT_S, ULTRASONIC_STYLES, ULTRASONIC_WAIT_S,
                                         look_tool_result, ultrasonic_tool_result)
@@ -60,6 +61,13 @@ TREND_METRICS = ["treats", "bark_episodes", "bark_s", "interventions", "pacing_s
 MOVE_ACTIONS = list(_MOVE_SPEC)
 _MEDIA_KEYS = {"image_url", "clip_url", "photo", "image", "audio", "audio_url", "url", "video_url"}
 _HM = re.compile(r"^\d{2}:\d{2}$")
+
+
+GET_ROBOT_STATUS_DESCRIPTION = (
+    "Robot status for a dog: online, mode, battery, treats today vs daily cap, quiet hours, timezone. "
+    "event_rejections lists, per event type, the robot's events the relay refused (count, last_reason, "
+    "last_at, first_at); a non-empty entry means the robot sent something the relay could not store, so "
+    "the day summary is missing it. It is empty when nothing was refused.")
 
 
 def _client(tool: str) -> tuple[RelayClient, str]:
@@ -123,7 +131,13 @@ def register_tools(mcp: MCPServer) -> None:
         music, sg_s = time on guard (seconds in Silent Guardian), coach_s, and coaching: cues = trick cues given, cue_successes,
         success_rate 0-1 and success_pct, cues_by_trick = per-trick {cues, successes}), time-to-settle
         stats and the top 3 bark episodes. coach_s is the day's Coach sessions when the robot
-        reports them, otherwise time in Coach mode.
+        reports them, otherwise time in Coach mode. counts.music = tracks played (one per playback);
+        music_s = seconds of music, music_by_trigger = those seconds per trigger (on_mode_start,
+        after_treat, on_bark_episode, at_time = the music plan; silent_guardian = Silent Guardian's own
+        music; legacy / unknown = an older robot build that did not say). interventions_by_kind counts
+        each intervention by its kind, which is the robot's last action in that intervention, not
+        everything it did; interventions_music_played counts the interventions whose music_played is
+        true (a track started), so music can show there even when kind is not music.
         date: YYYY-MM-DD, "today" or "yesterday" (in the dog's timezone)."""))
     @audited("get_day_summary")
     async def get_day_summary(dog_id: str, date: str = "today") -> dict:
@@ -131,7 +145,13 @@ def register_tools(mcp: MCPServer) -> None:
         music, sg_s = time on guard (seconds in Silent Guardian), coach_s, and coaching: cues = trick cues given, cue_successes,
         success_rate 0-1 and success_pct, cues_by_trick = per-trick {cues, successes}), time-to-settle
         stats and the top 3 bark episodes. coach_s is the day's Coach sessions when the robot
-        reports them, otherwise time in Coach mode.
+        reports them, otherwise time in Coach mode. counts.music = tracks played (one per playback);
+        music_s = seconds of music, music_by_trigger = those seconds per trigger (on_mode_start,
+        after_treat, on_bark_episode, at_time = the music plan; silent_guardian = Silent Guardian's own
+        music; legacy / unknown = an older robot build that did not say). interventions_by_kind counts
+        each intervention by its kind, which is the robot's last action in that intervention, not
+        everything it did; interventions_music_played counts the interventions whose music_played is
+        true (a track started), so music can show there even when kind is not music.
         date: YYYY-MM-DD, "today" or "yesterday" (in the dog's timezone)."""
         client, user_id = _client("get_day_summary")
         _check_dog(user_id, dog_id)
@@ -149,7 +169,11 @@ def register_tools(mcp: MCPServer) -> None:
         coach_session, trick_attempt, smart_plug, ultrasonic, dog_override, dog_scan, name_call (comma-separated allowed). limit 1-100.
         smart_plug: each plug switch the robot reported (data.on, data.reason, data.level). ultrasonic: each
         tone the robot reported playing. To say whether the plug or tweeter ran, check these events, not
-        only the current set_smart_plug status (which shows the state now, not what happened earlier)."""))
+        only the current set_smart_plug status (which shows the state now, not what happened earlier).
+        intervention: data.kind is the robot's last action in that intervention (not every action it
+        took); data.music_played (when present) says whether a track started. music: data.action is
+        start or stop; a stop row's duration_s is how long the track played and data.trigger what
+        started it."""))
     @audited("get_events")
     async def get_events(dog_id: str, since: Optional[str] = None, until: Optional[str] = None,
                          type: Optional[str] = None, limit: int = 25) -> dict:
@@ -158,7 +182,11 @@ def register_tools(mcp: MCPServer) -> None:
         coach_session, trick_attempt, smart_plug, ultrasonic (comma-separated allowed). limit 1-100.
         smart_plug: each plug switch the robot reported (data.on, data.reason, data.level). ultrasonic: each
         tone the robot reported playing. To say whether the plug or tweeter ran, check these events, not
-        only the current set_smart_plug status (which shows the state now, not what happened earlier)."""
+        only the current set_smart_plug status (which shows the state now, not what happened earlier).
+        intervention: data.kind is the robot's last action in that intervention (not every action it
+        took); data.music_played (when present) says whether a track started. music: data.action is
+        start or stop; a stop row's duration_s is how long the track played and data.trigger what
+        started it."""
         client, user_id = _client("get_events")
         _check_dog(user_id, dog_id)
         limit = max(1, min(int(limit), 100))
@@ -322,7 +350,7 @@ def register_tools(mcp: MCPServer) -> None:
         return {"dog_id": dog_id, "missions": missions, "version": setting.get("version")}
 
     @mcp.tool(name="get_robot_status", annotations=READ,
-              description=_described("get_robot_status", "Robot status for a dog: online, mode, battery, treats today vs daily cap, quiet hours, timezone."))
+              description=_described("get_robot_status", GET_ROBOT_STATUS_DESCRIPTION))
     @audited("get_robot_status")
     async def get_robot_status(dog_id: str) -> dict:
         """Robot status for a dog: online, mode, battery, treats today vs daily cap, quiet hours, timezone."""
@@ -341,7 +369,7 @@ def register_tools(mcp: MCPServer) -> None:
                 "last_seen": st.get("last_status_ts"), "robot_online": st.get("robot_online"),
                 "selected_dog_id": st.get("selected_dog_id"), "selected_dog_applied": st.get("selected_dog_applied"),
                 "session_dog_id": st.get("session_dog_id"), "state_version": st.get("state_version"),
-                "replay": st.get("replay"),
+                "replay": st.get("replay"), "event_rejections": st.get("event_rejections") or {},
                 **({k: st.get(k) for k in _di.OVERRIDE_FIELDS} if _identity else {})}
 
     # --------------------------------------------------------------- control
@@ -387,6 +415,9 @@ def register_tools(mcp: MCPServer) -> None:
         then resets), on_bark_episode (min_severity low|med|high, at least that severe), at_time
         (time HH:MM local, every day; one slot per time, up to 12). Every trigger also takes track
         (a song id from the dog's sounds, e.g. song_calm_01) and duration_min 1-480.
+        volume applies only to music the plan's triggers start and to Silent Guardian's level-4 music;
+        it does not change the robot's speaker volume for anything else (speech, sounds): that is
+        set_volume.
         remove=true switches that trigger off (at_time: the slot at `time`, or all slots).
         The robot runs the triggers. There is no departure/arrival trigger. Quiet hours still
         silence music."""
@@ -775,6 +806,26 @@ def register_tools(mcp: MCPServer) -> None:
         except RelayRefusal as e:
             return e.as_result(_status=e.status)
         return look_tool_result(action, res)
+
+    @mcp.tool(name="set_volume", annotations=CONTROL)
+    @audited("set_volume")
+    async def set_volume(dog_id: str, volume: int) -> dict:
+        """Set the robot's speaker volume, 0-100 (the same setting as the volume control in the app).
+        It applies to everything the robot plays: speech, sounds and music. The music plan's own
+        volume (set_music) is separate and applies only to plan-trigger music and Silent Guardian's
+        level-4 music. It does not wake a sleeping robot. Returns ok and volume, the level the robot
+        confirmed. If it fails: refused, with reason robot_offline or robot_timeout (the robot is
+        offline or did not answer), not_applied (the robot could not set or save it; volume is the
+        level it kept), or the robot's error text."""
+        client, user_id = _client("set_volume")
+        _check_dog(user_id, dog_id)
+        if isinstance(volume, bool) or not isinstance(volume, int) or not VOLUME_MIN <= volume <= VOLUME_MAX:
+            raise ToolError(f"volume must be a whole number {VOLUME_MIN}-{VOLUME_MAX}.")
+        try:
+            res = await client.command(dog_id, "set_volume", {"volume": volume})
+        except RelayRefusal as e:
+            return e.as_result(_status=e.status)
+        return volume_tool_result(volume, res)
 
     @mcp.tool(name="play_ultrasonic", annotations=CONTROL)
     @audited("play_ultrasonic")
