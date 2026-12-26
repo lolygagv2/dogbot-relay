@@ -3495,6 +3495,14 @@ def last_notify_sent(dog_id: str, rule_id: str) -> Optional[str]:
     return row["created_at"] if row else None
 
 
+def count_notify_sent_since(dog_id: str, rule_id: str, since: str) -> int:
+    """Pushes sent for this rule since an ISO-8601 UTC time (auto_checks daily limit)."""
+    with db_connection() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM notify_log WHERE dog_id = ? AND rule_id = ? AND outcome = 'sent' "
+            "AND created_at >= ?", (dog_id, rule_id, since)).fetchone()[0]
+
+
 def last_notify_sent_event_ts(dog_id: str, rule_id: str, at_or_before: str) -> Optional[str]:
     """Event time (not send time) of the latest event at or before `at_or_before` that sent a
     push for this rule. Replay cooldowns run on this clock."""

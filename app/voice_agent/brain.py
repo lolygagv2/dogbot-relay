@@ -128,6 +128,10 @@ class Brain:
         self.client = anthropic.AsyncAnthropic(api_key=s.anthropic_api_key or None)
         self.memory = Memory()
 
+    def remember(self, key: str, user: str, assistant: str) -> None:
+        self.memory.add(key, "user", user)
+        self.memory.add(key, "assistant", assistant)
+
     async def _create(self, messages: list[dict], tools: Optional[list[dict]], extra_system: str = "") -> Any:
         system = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
         if extra_system:
@@ -213,7 +217,8 @@ class Brain:
             guard_notes.append("max_rounds")
 
         # ---- post-checks ----
-        allowed = allowed_numbers([user_text, extra_data or {}, *tool_results_data])
+        # earlier turns were checked when they were spoken, so a follow-up may repeat their figures
+        allowed = allowed_numbers([user_text, extra_data or {}, *tool_results_data, *(m["content"] for m in history)])
         bad = offending_numbers(reply, allowed)
         if bad and "model_refusal" not in guard_notes:
             note = [f"Your previous reply contained the number(s) {', '.join(str(int(b) if b == int(b) else b) for b in bad)}, "
@@ -246,8 +251,9 @@ class Brain:
         self.memory.add(memory_key, "assistant", reply)
         return {"text_out": reply, "tools_used": tools_used, "refused": refused, "rounds": rounds, "guard": guard_notes}
 
-    async def speak_event(self, intent: str, data_sources: list[Any]) -> str:
-        """One no-tool call for agent-initiated speech (boot greeting, sg_rearm, low_hopper)."""
+    async def speak_event(self, intent: str, data_sources: list[Any], allow_only: Optional[str] = None) -> str:
+        """One no-tool call for agent-initiated speech (boot greeting, sg_rearm, low_hopper).
+        allow_only: the reply may contain no number at all except those in this text (greeting recaps)."""
         messages = [{"role": "user", "content": intent}]
         try:
             resp = await self._create(messages, None, "")
@@ -257,10 +263,15 @@ class Brain:
         if resp.stop_reason == "refusal":
             return ""
         reply = self._text(resp)
-        allowed = allowed_numbers([intent, *data_sources])
+        if allow_only is None:
+            allowed = allowed_numbers([intent, *data_sources])
+            fix = "Rewrite using only numbers present in the data."
+        else:
+            allowed = _ALWAYS_OK | numbers_in(allow_only)
+            fix = "Rewrite without any numbers" + (f' other than in "{allow_only}".' if allow_only else ".")
         if offending_numbers(reply, allowed):
             messages += [{"role": "assistant", "content": reply or "..."},
-                         {"role": "user", "content": "[WIM-Z guard] Rewrite using only numbers present in the data. Spoken sentences only."}]
+                         {"role": "user", "content": f"[WIM-Z guard] {fix} Spoken sentences only."}]
             try:
                 resp2 = await self._create(messages, None, "")
                 reply2 = self._text(resp2)

@@ -166,6 +166,15 @@ def validate_event(ev: dict) -> tuple[Optional[dict], Optional[str]]:
     elif etype == "intervention":
         if data.get("kind") not in ("sound", "voice", "treat", "music", "approach"):
             return None, "intervention requires data.kind in sound|voice|treat|music|approach"
+    elif etype == "sound_alert":
+        # 2026-12-26: {label, confidence?, peak_db?, mode?, image_url?, clip_url?}
+        label = data.get("label")
+        if not isinstance(label, str) or not label.strip() or len(label) > 64:
+            return None, "sound_alert requires data.label"
+        data["label"] = "_".join(label.strip().lower().replace("-", " ").split())
+        for k in ("confidence", "peak_db"):
+            if data.get(k) is not None and (isinstance(data[k], bool) or not isinstance(data[k], (int, float))):
+                return None, f"sound_alert data.{k} must be a number"
     elif etype == "pacing":
         if duration is None:
             return None, "pacing requires duration_s"
@@ -482,6 +491,9 @@ async def _ingest_one(ev: dict, *, device_id: str, user_id: Optional[str], sourc
             except Exception as e:  # pragma: no cover
                 logger.error(f"[EVENTS] notify rules failed for {ev['event_id']}: {e}")
         _agent_hooks(ev, user_id)
+        if ev["type"] == "sound_alert" and source == "robot":
+            from app.services import auto_checks
+            auto_checks.on_sound_alert(dict(ev))
 
     if forward and user_id:
         await _forward(ev, user_id, mirrored_payload)

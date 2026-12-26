@@ -172,6 +172,11 @@ def _after_change(cur: dict, new: dict) -> None:
     _spawn(push(device_id, new))
     if cur["asleep"] and not new["asleep"]:
         _woke_at[device_id] = time.monotonic()
+    # Entering Silent Guardian (app, assistant, schedule) -> optional photo check. Not on the first
+    # status after a reconnect: the robot was already on guard then.
+    if new["mode"] == "silent_guardian" and cur["mode"] != "silent_guardian" and new["reason"] != "status":
+        from app.services import auto_checks
+        auto_checks.on_silent_guardian(device_id)
     # The wake greeting is NOT fired here: only an explicit wake's command_result fires it (see
     # on_command_result). Going to sleep, or a new selection while asleep, has the voice agent
     # record the wake greeting ahead of time so it can go out within 1000 ms of the wake.

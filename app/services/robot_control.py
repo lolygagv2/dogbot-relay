@@ -46,7 +46,8 @@ ACTOR_ALLOWED: dict[str, set[str]] = {
     # since 2026-11-07 they suppress only music, proactive speech and non-urgent pushes.)
     "connector": {"dispense_treat", "set_mode", "play_sound", "start_mission", "go_to", "move", "standby", "run_trick", "take_photo", "listen", "schedule_sync", "smart_plug", "ultrasonic", "look", "set_sleep", "set_volume"},
     # play_tts for "relay" = speak(): the URL is always a relay-made WIM-Z voice clip.
-    "relay":     {"start_mission", "play_music", "play_tts"},
+    # take_photo for "relay" = auto_checks (opt-in).
+    "relay":     {"start_mission", "play_music", "play_tts", "take_photo"},
 }
 
 # Dog Identity v1 (contract 1.0, 2026-12-01): only while DOG_IDENTITY_ENABLED=1. set / clear override
@@ -446,6 +447,12 @@ def build_robot_message(command: str, data: dict, actor: Actor, dog_id: str) -> 
                 raise HTTPException(status_code=422, detail={"code": "bad_tts_url"})
             out = ("play_sound", {"url": url, "clip_id": str(data.get("clip_id") or "")[:64], "kind": "tts",
                                   "source": source})
+            la = data.get("listen_after")
+            if actor.kind == "agent" and isinstance(la, dict) and la.get("conversation_id"):
+                # after a greeting the robot opens its microphone for follow-up questions (2026-12-26)
+                out[1]["listen_after"] = {"conversation_id": str(la["conversation_id"])[:64],
+                                          "seconds": max(1, min(15, int(la.get("seconds") or 8))),
+                                          "turns_left": max(1, min(10, int(la.get("turns_left") or 1)))}
         case "play_music":
             if settings_service.in_quiet_hours(dog_id):
                 raise HTTPException(status_code=403, detail={"code": "guard_denied", "guard": "music_quiet_hours",

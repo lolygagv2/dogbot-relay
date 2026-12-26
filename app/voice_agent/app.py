@@ -24,7 +24,7 @@ from app.auth import decode_token, verify_device_signature_with_timestamp
 from app.config import get_settings
 from app.database import get_device_owner, get_device_secret, get_dog_by_id, get_dog_owner, get_user_dog_role
 from app.mcp_server import oauth_db
-from app.voice_agent import events, stt, tts
+from app.voice_agent import events, followup, stt, tts
 from app.voice_agent.brain import get_brain
 from app.voice_agent.tools import ToolContext
 
@@ -169,7 +169,10 @@ async def _run_text(caller: Caller, dog_id: Optional[str], text: str, want_tts: 
 
 @app.post("/agent/utterance")
 async def utterance(file: UploadFile = File(...), dog_id: Optional[str] = Form(default=None),
+                    conversation_id: Optional[str] = Form(default=None),
                     caller: Caller = Depends(jwt_or_device)):
+    """conversation_id: a follow-up to a greeting (followup.py). Its answers add listen_again and
+    turns_left; silence or noise ends it without a word (audio_url null)."""
     t_all = time.monotonic()
     if not dog_id:
         # a robot may omit dog_id: the dog selected in the app (ROBOT-STATE v2 section 9). No
@@ -194,6 +197,19 @@ async def utterance(file: UploadFile = File(...), dog_id: Optional[str] = Form(d
         del data  # human audio is never kept
     timing["stt_ms"] = int((time.monotonic() - t) * 1000)
 
+    if conversation_id and (not text_in or followup.is_goodbye(text_in)):
+        followup.close(conversation_id)
+        audio = {"text_out": "", "audio_url": None, "clip_id": None}
+        if text_in:
+            try:
+                clip_id, url = await tts.synthesize(followup.GOODBYE_TEXT, cache_key="followup_goodbye")
+                audio = {"text_out": followup.GOODBYE_TEXT, "audio_url": url, "clip_id": clip_id}
+            except tts.TTSError as e:
+                logger.warning(f"[AGENT] TTS failed: {e}")
+        return JSONResponse({"text_in": text_in or None, **audio, "tools_used": [], "refused": [],
+                             "listen_again": False, "turns_left": 0},
+                            headers={"x-agent-timing": f"stt={timing['stt_ms']}"})
+
     if not text_in:
         try:
             clip_id, url = await tts.synthesize("Sorry, I didn't catch that.", cache_key="didnt_catch")
@@ -207,6 +223,9 @@ async def utterance(file: UploadFile = File(...), dog_id: Optional[str] = Form(d
     timing.update(t2)
     timing["total_ms"] = int((time.monotonic() - t_all) * 1000)
     body["text_in"] = text_in
+    if conversation_id:
+        left = followup.take_turn(conversation_id, caller.user_id, caller.device_id)
+        body.update(listen_again=left > 0, listen_seconds=followup.LISTEN_S, turns_left=left)
     return JSONResponse(body, headers={"x-agent-timing": ";".join(f"{k}={v}" for k, v in timing.items())})
 
 

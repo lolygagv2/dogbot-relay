@@ -51,7 +51,7 @@ READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_h
 CONTROL = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
 
 EVENT_TYPES = ["bark_episode", "intervention", "settle", "pacing", "treat", "music",
-               "mission_run", "status", "coach_session", "trick_attempt", "smart_plug", "ultrasonic"]
+               "mission_run", "status", "coach_session", "trick_attempt", "smart_plug", "ultrasonic", "sound_alert"]
 GO_TO_TARGETS = ["dog", "dock"]
 SG_LEVELS = ["low", "medium", "high"]
 TREND_DAILY_MAX_DAYS = 90     # up to this many days: one row per day
@@ -166,7 +166,7 @@ def register_tools(mcp: MCPServer) -> None:
     @mcp.tool(name="get_events", annotations=READ,
               description=_described("get_events", """Recent events for a dog, newest first. since/until are ISO-8601 timestamps; type is one of
         bark_episode, intervention, settle, pacing, treat, music, mission_run, status,
-        coach_session, trick_attempt, smart_plug, ultrasonic, dog_override, dog_scan, name_call (comma-separated allowed). limit 1-100.
+        coach_session, trick_attempt, smart_plug, ultrasonic, sound_alert, dog_override, dog_scan, name_call (comma-separated allowed). limit 1-100.
         smart_plug: each plug switch the robot reported (data.on, data.reason, data.level). ultrasonic: each
         tone the robot reported playing. To say whether the plug or tweeter ran, check these events, not
         only the current set_smart_plug status (which shows the state now, not what happened earlier).
@@ -179,7 +179,7 @@ def register_tools(mcp: MCPServer) -> None:
                          type: Optional[str] = None, limit: int = 25) -> dict:
         """Recent events for a dog, newest first. since/until are ISO-8601 timestamps; type is one of
         bark_episode, intervention, settle, pacing, treat, music, mission_run, status,
-        coach_session, trick_attempt, smart_plug, ultrasonic (comma-separated allowed). limit 1-100.
+        coach_session, trick_attempt, smart_plug, ultrasonic, sound_alert (comma-separated allowed). limit 1-100.
         smart_plug: each plug switch the robot reported (data.on, data.reason, data.level). ultrasonic: each
         tone the robot reported playing. To say whether the plug or tweeter ran, check these events, not
         only the current set_smart_plug status (which shows the state now, not what happened earlier).

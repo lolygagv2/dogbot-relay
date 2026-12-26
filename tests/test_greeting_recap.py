@@ -28,7 +28,7 @@ def ev(days_ago: int, type_: str = "bark_episode"):
 
 @pytest.fixture()
 def agent(temp_db, monkeypatch):
-    seen = {"summary": [], "intents": []}
+    seen = {"summary": [], "intents": [], "allow": []}
 
     class Client:
         def __init__(self, actor, user_id):
@@ -39,8 +39,9 @@ def agent(temp_db, monkeypatch):
             return {"date": day, "counts": {"bark_episode": 1}, "totals": {"bark_s": 30}}
 
     class Brain:
-        async def speak_event(self, intent, data):
+        async def speak_event(self, intent, data, allow_only=None):
             seen["intents"].append(intent)
+            seen["allow"].append(allow_only)
             return None   # the fallback line
 
     monkeypatch.setattr(agent_events, "RelayClient", Client)
@@ -68,9 +69,27 @@ def test_yesterday_unchanged(agent):
     ev(1, "treat")
     ev(5)
     text, covered = greet()
-    assert covered == "2026-11-30" and agent["summary"] == ["yesterday"]
+    assert covered == "2026-11-30" and agent["summary"] == ["yesterday", "2026-11-26"]   # + the earlier active day
     assert agent["intents"][-1].startswith(agent_events.BOOT_GREETING_INTENT.split("{")[0])
     assert "summarise yesterday" in agent["intents"][-1]
+    assert "Do NOT give any numbers" in agent["intents"][-1] and agent["allow"][-1] == ""
+
+
+def test_missing_data_is_never_told_as_a_quiet_day(agent, monkeypatch):
+    async def nothing(*a):
+        return {}
+    monkeypatch.setattr(agent_events, "_rollup", nothing)
+    for days_ago in (4, 1):
+        ev(days_ago)
+        text, covered = greet()
+        assert text == "Good morning. I'm back on watch with Rex." and covered is None
+    assert agent["intents"] == []
+
+
+def test_recaps_may_only_say_when(agent):
+    ev(4)
+    greet()
+    assert agent["allow"][-1] == "four days ago, on Friday"
 
 
 def test_nothing_in_14_days_is_a_quiet_stretch(agent):

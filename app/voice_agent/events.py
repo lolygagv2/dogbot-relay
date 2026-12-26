@@ -28,11 +28,11 @@ from app.config import get_settings
 from app.database import (activity_dates, get_dog_by_id, get_dog_owner, get_user_dogs, last_greeting_before,
                           log_greeting)
 from app.services.relay_client import RelayClient, RelayError, RelayRefusal
-from app.voice_agent import tts
+from app.voice_agent import followup, tts
 from app.voice_agent.brain import get_brain
 from app.voice_agent.prompts import (BOOT_GREETING_INTENT, BOOT_GREETING_NO_DOG_INTENT, LOW_HOPPER_INTENT,
                                      QUIET_STRETCH_GREETING_INTENT, RECENT_ACTIVITY_GREETING_INTENT,
-                                     REPEAT_ACTIVITY_GREETING_INTENT, SG_REARM_INTENT)
+                                     REPEAT_ACTIVITY_GREETING_INTENT, SG_REARM_INTENT, SUMMARY_STYLE)
 
 logger = logging.getLogger(__name__)
 
@@ -108,18 +108,21 @@ def _home_context(user_id: str) -> tuple[bool, Optional[str]]:
 
 
 async def say(user_id: str, dog_id: Optional[str], text: str, device_id: Optional[str] = None,
-              cache_key: Optional[str] = None) -> dict:
+              cache_key: Optional[str] = None, listen_after: Optional[dict] = None) -> dict:
     """TTS + push to the robot via the relay. Returns {clip_id, url, delivered, simulated}. With no
     dog_id (no dog selected), the clip goes to `device_id` by the relay's dog-less device route."""
     clip_id, url = await tts.synthesize(text, cache_key=cache_key)
-    return await push_clip(user_id, dog_id, clip_id, url, device_id=device_id)
+    return await push_clip(user_id, dog_id, clip_id, url, device_id=device_id, listen_after=listen_after)
 
 
 async def push_clip(user_id: str, dog_id: Optional[str], clip_id: str, url: str,
-                    device_id: Optional[str] = None) -> dict:
-    """play_tts of an already recorded clip (the dog's route, else the dog-less device route)."""
+                    device_id: Optional[str] = None, listen_after: Optional[dict] = None) -> dict:
+    """play_tts of an already recorded clip (the dog's route, else the dog-less device route).
+    listen_after: the robot opens its microphone when the clip ends (see followup.py)."""
     client = RelayClient(actor="agent", user_id=user_id)
-    data = {"url": url, "clip_id": clip_id}
+    data: dict[str, Any] = {"url": url, "clip_id": clip_id}
+    if listen_after:
+        data["listen_after"] = listen_after
     try:
         if dog_id:
             res = await client.command(dog_id, "play_tts", data, device_id=device_id)
@@ -131,6 +134,17 @@ async def push_clip(user_id: str, dog_id: Optional[str], clip_id: str, url: str,
     except RelayRefusal as e:
         logger.warning(f"[AGENT] play_tts refused: {e.code}")
         return {"clip_id": clip_id, "url": url, "delivered": False, "refused": e.code}
+
+
+def _remember_greeting(user_id: str, dog_id: Optional[str], device_id: Optional[str], text: str,
+                       covered: Optional[str]) -> None:
+    """Put a delivered greeting in the conversation memory, so "how many times?" has a context."""
+    about = f" It was about the dog's day on {covered}; use get_day_summary or get_events for figures." if covered else ""
+    try:
+        get_brain().remember(f"{user_id}:{dog_id or 'robot:' + str(device_id)}",
+                             f"[WIM-Z event, not the owner speaking] You greeted the owner.{about}", text)
+    except Exception as e:   # the greeting is already out: never report it as failed
+        logger.warning(f"[AGENT] greeting not remembered: {e}")
 
 
 def _part_of_day(now_local: datetime) -> str:
@@ -217,12 +231,18 @@ async def _greeting_text(user_id: str, named: Optional[dict], now_local: datetim
         prev = None
     yesterday = (today - timedelta(days=1)).isoformat()
 
-    if days and days[0] == yesterday:   # unchanged: yesterday's roll-up
+    async def earlier() -> list[dict]:   # the active days before the recapped one, for "noisier than usual"
+        return [{**_slim(r), "date": d} for d in days[1:] if (r := await _rollup(client, dog_id, d))]
+
+    if days and days[0] == yesterday:
         rollup = await _rollup(client, dog_id, "yesterday")
         slim = _slim(rollup)
+        if not slim:   # the day had activity but its data is unavailable: greet, never "nothing happened"
+            return f"Good {part}. I'm back on watch with {dog_name}.", None
         intent = BOOT_GREETING_INTENT.format(event_phrase=phrase, dog_name=dog_name, local_time=local_time,
-                                             date=rollup.get("date", "yesterday"), rollup=slim)
-        text = await get_brain().speak_event(intent, [slim])
+                                             date=rollup.get("date", "yesterday"), rollup=slim,
+                                             earlier=await earlier(), style=SUMMARY_STYLE.format(except_when=""))
+        text = await get_brain().speak_event(intent, [slim], allow_only="")
         return text or f"Good {part}. I'm back on watch with {dog_name}.", yesterday
 
     if not days:   # quiet stretch
@@ -245,13 +265,17 @@ async def _greeting_text(user_id: str, named: Optional[dict], now_local: datetim
             slim["date"], slim["days_ago"] = d, (today - date.fromisoformat(d)).days
             trend.append(slim)
         text = await get_brain().speak_event(REPEAT_ACTIVITY_GREETING_INTENT.format(
-            **fmt, previous=prev["text"], trend=trend), trend)
+            **fmt, previous=prev["text"], trend=trend), trend, allow_only="")
         return text or f"Good {part}. All quiet with {dog_name} since {fmt['weekday']}.", days[0]
 
     slim = _slim(await _rollup(client, dog_id, days[0]))
+    if not slim:
+        return f"Good {part}. I'm back on watch with {dog_name}.", None
     slim["date"] = days[0]
+    when = _when(last, today)
     text = await get_brain().speak_event(RECENT_ACTIVITY_GREETING_INTENT.format(
-        **fmt, when=_when(last, today), rollup=slim), [slim])
+        **fmt, when=when, rollup=slim, earlier=await earlier(),
+        style=SUMMARY_STYLE.format(except_when=f' (except in "{when}")')), [slim], allow_only=when)
     return text or f"Good {part}. I'm back on watch with {dog_name}.", days[0]
 
 
@@ -338,8 +362,10 @@ async def wake_greeting(user_id: str, device_id: str, hook: dict) -> dict:
     log = logger.warning if ms > WAKE_SEND_BUDGET_MS else logger.info
     log(f"[AGENT] robot_woke {device_id}: sending play_tts {ms} ms after the wake result"
         f"{' (not prepared ahead)' if late else ''}")
-    out = await push_clip(user_id, entry["dog_id"], entry["clip_id"], entry["url"], device_id=device_id)
+    out = await push_clip(user_id, entry["dog_id"], entry["clip_id"], entry["url"], device_id=device_id,
+                          listen_after=followup.start(user_id, device_id))
     if out.get("delivered"):
+        _remember_greeting(user_id, entry["dog_id"], device_id, entry["text"], entry.get("covered"))
         _record_greeting(entry["dog_id"], now_local, entry.get("covered"), entry["text"])
     logger.info(f"[AGENT] robot_woke -> {entry['dog_id']}: play_tts {ms} ms after the wake result"
         f"{' (not prepared ahead)' if late else ''}: {entry['text']!r} delivered={out.get('delivered')}")
@@ -448,8 +474,11 @@ async def handle(hook: dict) -> dict:
             if _recent(greeting_robot, "wake"):
                 return {"skipped": "wake_greeting_recent"}
             _greeting_sent[(greeting_robot, "boot")] = time.time()
-        out = await say(user_id, dog_id, text, device_id=device_id or (None if dog_id else robot))
+        listen = followup.start(user_id, greeting_robot) if event == "robot_connected" and greeting_robot else None
+        out = await say(user_id, dog_id, text, device_id=greeting_robot if listen else
+                        device_id or (None if dog_id else robot), listen_after=listen)
         if event == "robot_connected" and out.get("delivered"):
+            _remember_greeting(user_id, dog_id, greeting_robot, text, covered)
             _record_greeting(dog_id, now_local, covered, text)
     except Exception as e:
         logger.error(f"[AGENT] speech delivery failed: {e}")

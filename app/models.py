@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
-from typing import Optional, Literal
+from typing import Annotated, Optional, Literal
 from datetime import datetime
 from enum import Enum
 
@@ -485,7 +485,7 @@ EVENT_TYPES = (
     "bark_episode", "intervention", "settle", "pacing", "departure", "arrival",
     "treat", "music", "mission_run", "status", "mode_change",
     "coach_session", "trick_attempt",
-    "smart_plug", "ultrasonic",
+    "smart_plug", "ultrasonic", "sound_alert",
 )
 
 
@@ -496,6 +496,7 @@ class EventIn(BaseModel):
         "treat", "music", "mission_run", "status", "mode_change",
         "coach_session", "trick_attempt",
         "smart_plug", "ultrasonic",
+        "sound_alert",   # 2026-12-26: a dog sound worth attention; see auto_checks
         # Dog Identity v1 (2026-12-01): accepted only while DOG_IDENTITY_ENABLED=1 (validate_event)
         "dog_override", "dog_scan", "name_call",
     ]
@@ -540,6 +541,21 @@ class QuietHours(BaseModel):
     enabled: bool = False
     start: str = Field(default="22:00", pattern=r"^\d{2}:\d{2}$")
     end: str = Field(default="07:00", pattern=r"^\d{2}:\d{2}$")
+
+
+class AutoChecks(BaseModel):
+    """Checks WIM-Z makes by itself (2026-12-26, app/services/auto_checks.py). Opt-in, account-wide,
+    changed in the app only. The robot gets this value in settings_updated and uses sounds,
+    min_confidence and min_db to decide when to send a sound_alert."""
+    sg_photo: bool = False        # entering Silent Guardian: photo of the dog + push
+    sound_alerts: bool = False    # a sound_alert event: photo + push
+    # Labels that alert (lower case); empty = any. "bark" is left out: bark alerts already exist.
+    sounds: list[Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")]] = Field(
+        default_factory=lambda: ["whine", "whimper", "howl", "yelp", "growl", "loud_noise"], max_length=40)
+    min_confidence: float = Field(default=0.6, ge=0, le=1)
+    min_db: Optional[float] = Field(default=None, ge=-100, le=0)   # dBFS, as bark_episode peak_db; null = robot default
+    cooldown_s: int = Field(default=600, ge=60, le=86400)
+    daily_max: int = Field(default=10, ge=1, le=50)
 
 
 class TreatWindow(BaseModel):

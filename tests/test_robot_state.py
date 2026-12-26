@@ -413,14 +413,14 @@ def test_t8_wake_greeting_names_the_selected_dog(robot, monkeypatch, dog, name):
             return {"date": "2026-11-18", "counts": {"bark_episode": 2}, "totals": {}}
 
     class Brain:
-        async def speak_event(self, intent, data):
+        async def speak_event(self, intent, data, allow_only=None):
             seen["intent"] = intent
             return None   # use the fallback line
 
     async def synth(text, cache_key=None):
         return "clip", "https://x/clip.mp3"
 
-    async def push_clip(user_id, dog_id, clip_id, url, device_id=None):
+    async def push_clip(user_id, dog_id, clip_id, url, device_id=None, listen_after=None):
         seen["pushed"] = dog_id
         return {"delivered": True}
 
@@ -650,7 +650,7 @@ def test_no_dog_greeting_speaks_through_the_robot_and_never_borrows_a_dog(robot,
             return {"delivered": True}
 
     class Brain:
-        async def speak_event(self, intent, data):
+        async def speak_event(self, intent, data, allow_only=None):
             return None
 
     async def synth(text, cache_key=None):

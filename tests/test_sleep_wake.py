@@ -295,7 +295,7 @@ def agent(monkeypatch, tmp_path):
             return {"date": "2026-11-19", "counts": {"bark_episode": 1}, "totals": {}}
 
     class Brain:
-        async def speak_event(self, intent, data):
+        async def speak_event(self, intent, data, allow_only=None):
             seen["intent"] = intent
             return None   # the fallback line
 
@@ -303,7 +303,7 @@ def agent(monkeypatch, tmp_path):
         seen["synth"] += 1
         return f"clip{seen['synth']}", f"https://x/clip{seen['synth']}.mp3"
 
-    async def push_clip(user_id, dog_id, clip_id, url, device_id=None):
+    async def push_clip(user_id, dog_id, clip_id, url, device_id=None, listen_after=None):
         seen["pushed"].append({"at": time.time(), "dog_id": dog_id, "clip_id": clip_id, "device_id": device_id})
         return {"delivered": True}
 
@@ -316,7 +316,7 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_events, "activity_dates", lambda dog_id, types, since, before, limit=3:
                         [(_dt.date.fromisoformat(before) - _dt.timedelta(days=1)).isoformat()])
     monkeypatch.setattr(agent_events, "push_clip", push_clip)
-    monkeypatch.setattr(agent_events, "say", lambda user_id, dog_id, text, device_id=None, cache_key=None:
+    monkeypatch.setattr(agent_events, "say", lambda user_id, dog_id, text, device_id=None, cache_key=None, listen_after=None:
                         push_clip(user_id, dog_id, "boot", "u", device_id=device_id))
     monkeypatch.setattr(agent_events.get_settings(), "agent_boot_greeting_delay_seconds", 0)
     for d in (agent_events._last_spoken, agent_events._greeting_sent, agent_events._prepared,

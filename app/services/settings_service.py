@@ -42,6 +42,7 @@ from app.database import (
     put_dog_setting,
 )
 from app.models import (
+    AutoChecks,
     Missions,
     MusicPlan,
     NotifyRules,
@@ -103,6 +104,7 @@ SETTING_MODELS: dict[str, Optional[type[BaseModel]]] = {
     "notify_rules": NotifyRules,
     "missions": Missions,
     "sounds": Sounds,
+    "auto_checks": AutoChecks,
 }
 
 SETTING_KEYS = tuple(SETTING_MODELS.keys())
@@ -267,12 +269,14 @@ def _guard_put(actor: Actor, key: str, old: Any, new: Any) -> None:
             raise GuardDenied("notify_no_override_quiet", "connector cannot set override_quiet on a rule")
     elif key == "sounds":
         raise GuardDenied("sounds_app_only", "connector cannot edit the sound list (reset is allowed)")
+    elif key == "auto_checks":
+        raise GuardDenied("auto_checks_app_only", "only the owner can change automatic checks, in the app")
     elif key == "timezone":
         raise GuardDenied("timezone_app_only", "connector cannot change the dog's timezone")
 
 
 def _guard_reset(actor: Actor, key: str) -> None:
-    if actor.is_internal and key in ("notify_rules", "timezone"):
+    if actor.is_internal and key in ("notify_rules", "timezone", "auto_checks"):
         raise GuardDenied(f"{key}_reset_app_only", f"connector cannot reset {key}")
 
 
@@ -298,6 +302,8 @@ async def put_setting(dog_id: str, key: str, value: Any, actor: Actor,
         await _propagate_treat_limits(dog_id, actor, row["value"])
         if actor.is_internal:
             await _alert_owner_if_treat_limits_raised(dog_id, actor, current["value"], row["value"])
+    elif key == "auto_checks":
+        await _copy_auto_checks(dog_id, actor, row["value"])
     return row
 
 
@@ -340,7 +346,30 @@ async def reset_setting(dog_id: str, key: str, actor: Actor) -> dict:
     row = put_dog_setting(dog_id, key, default, actor.label)
     insert_settings_audit(dog_id, key, actor.label, "reset", current["value"], default, None)
     await push_settings_to_robot(dog_id, key, row)
+    if key == "auto_checks":
+        await _copy_auto_checks(dog_id, actor, row["value"])
     return row
+
+
+async def _copy_auto_checks(dog_id: str, actor: Actor, value: dict) -> None:
+    """auto_checks is account-wide: selecting another dog must not switch the owner's choice off (or on)."""
+    from app.auth import check_dog_access
+    from app.database import get_owned_dog_ids
+    owner = get_dog_owner(dog_id)
+    for other in (get_owned_dog_ids(owner) if owner else []):
+        if other == dog_id:
+            continue
+        try:
+            check_dog_access(actor, other, write=True)
+        except HTTPException:
+            continue
+        old = get_value(other, "auto_checks")
+        if old == value:
+            continue
+        row = put_dog_setting(other, "auto_checks", value, actor.label)
+        insert_settings_audit(other, "auto_checks", actor.label, "put", old, value,
+                              f"account-wide (set on {dog_id})")
+        await push_settings_to_robot(other, "auto_checks", row)
 
 
 def delete_all_settings(dog_id: str) -> None:

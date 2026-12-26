@@ -28,6 +28,8 @@
     {"event_id": "sample-plug-1", "type": "smart_plug", "dog_id": "dog_t1", "ts": "2026-12-24T21:40:00.000Z",
      "data": {"on": true, "reason": "sg_level", "level": 2, "alias": "Wall bearer", "owner": "robot"}},
     {"event_id": "sample-ultrasonic-1", "type": "ultrasonic", "dog_id": "dog_t1", "ts": "2026-12-24T21:20:00.000Z",
-     "data": {"cause": "sg", "sg_level": 3, "episode_id": "sample-bark-1", "freq_hz": 25000, "level_pct": 80, "duration_s": 3}}
+     "data": {"cause": "sg", "sg_level": 3, "episode_id": "sample-bark-1", "freq_hz": 25000, "level_pct": 80, "duration_s": 3}},
+    {"event_id": "sample-sound-alert-1", "type": "sound_alert", "dog_id": "dog_t1", "ts": "2026-12-26T21:20:00.000Z",
+     "data": {"label": "whine", "confidence": 0.82, "peak_db": -14.2, "mode": "idle", "id_method": "session"}}
   ]
 }
