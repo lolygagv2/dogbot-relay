@@ -257,7 +257,7 @@ def test_b4_request_text_carries_no_hints(ff):
     texts = {k: [b["text"] for b in r["params"]["messages"][0]["content"] if b["type"] == "text"] for k, r in reqs.items()}
     assert texts["s"] == ["ir_mode: true"]
     assert texts["b"] == [f"Frame {n}:" for n in (0, 4, 8, 12, 17, 21, 25, 29)] + ["ir_mode: unknown"]
-    assert reqs["s"]["params"]["max_tokens"] == 300 and reqs["b"]["params"]["max_tokens"] == 600
+    assert {r["params"]["max_tokens"] for r in reqs.values()} == {label_job.MAX_TOKENS}
     for r in reqs.values():
         assert set(r["params"]) == {"model", "max_tokens", "system", "messages", "output_config"}
     print("\nsingle:", texts["s"], "\nburst:", texts["b"])
@@ -602,3 +602,30 @@ def test_tag_wait_starts_after_the_wake(feed_robot, monkeypatch):
     r = post(feed_robot, "/tag-burst", {"tag_text": "spin"}, before=lambda: asleep_now(feed_robot))
     assert r.status_code == 200 and r.json()["frames_saved"] == 3
     assert feed_robot.commands()[-2:] == ["set_sleep", "tag_burst"]
+
+
+def test_label_source_is_stored_and_the_column_is_added_to_an_old_table(ff):
+    with db.db_connection() as conn:   # the table as it was before 2026-12-27
+        conn.execute("ALTER TABLE frame_sample DROP COLUMN label_source")
+        conn.commit()
+    store.init_tables()
+    store.init_tables()
+    want = {}
+    for given, stored in (("pipeline", "pipeline"), ("frame_guess", "frame_guess"), ("junk", None), (["x"], None), (None, None)):
+        m = msg(local_label="lie", local_conf=0.9, label_source=given)
+        assert upload(m)["ok"]
+        want[m["sample_id"]] = stored
+    m = msg()   # a robot that does not send the field
+    assert upload(m)["ok"]
+    want[m["sample_id"]] = None
+    assert {r["sample_id"]: r["label_source"] for r in rows("SELECT sample_id, label_source FROM frame_sample")} == want
+
+
+def test_late_stills_go_to_the_main_event_of_a_double_drop(robot):
+    from app.services import dog_identity, event_store
+    evs = [{"event_id": f"t{i}", "type": "treat", "dog_id": ELSA, "ts": f"2026-12-26T10:00:0{i}Z",
+            "data": {"source": "auto", "command_id": "c1", "evidence_id": "e1", **extra}}
+           for i, extra in enumerate(({}, {"image_url": "/api/media/download/x.jpg"}, {}))]
+    res = run(event_store.ingest_events(evs, device_id=DEV, user_id="user_t1", source="robot"))
+    assert res["accepted"] == ["t0", "t1", "t2"]   # same ids inside: still three treats
+    assert dog_identity._find_treat_event_for_evidence("e1") == "t1"

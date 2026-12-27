@@ -21,6 +21,9 @@ from frame_feed import contract as c
 logger = logging.getLogger("frame_feed.label_job")
 
 MAX_ATTEMPTS = 3
+# Sonnet 5.6 thinks inside max_tokens on hard pictures and was cut off at 300 (2 of 100, twice, 2026-12-27).
+# Only tokens used are billed.
+MAX_TOKENS = 2000
 BURST_SETTLE_MIN = 10
 BATCH_MAX_REQUESTS = 200
 BATCH_MAX_BYTES = 64 * 1024 * 1024
@@ -104,13 +107,13 @@ def build_request(unit: dict, model: str) -> dict:
     ir = {None: "unknown", 0: "false", 1: "true"}[unit["picked"][0]["ir_mode"]]
     content.append({"type": "text", "text": f"ir_mode: {ir}"})
     params: dict[str, Any] = {
-        "model": model, "max_tokens": 600 if burst else 300,
+        "model": model, "max_tokens": MAX_TOKENS,
         "system": c.SYSTEM_BURST if burst else c.SYSTEM_SINGLE,
         "messages": [{"role": "user", "content": content}],
         "output_config": {"format": {"type": "json_schema", "schema": c.SCHEMA_BURST if burst else c.SCHEMA_SINGLE}}}
     if model.startswith("claude-haiku-5-5"):
         # Haiku 5.5 thinks inside max_tokens and was cut off at 300 (2 of 4, 2026-12-26). It accepts
-        # thinking off; Sonnet 5.6 rejects that, but stays under the limit.
+        # thinking off; Sonnet 5.6 rejects that, so MAX_TOKENS leaves room for it.
         params["thinking"] = {"type": "disabled"}
     return {"custom_id": unit["custom_id"], "params": params}
 

@@ -285,9 +285,11 @@ def store_photo_upload(device_id: str, owner_user_id: Optional[str], msg: dict) 
 
 
 def _find_treat_event_for_evidence(evidence_id: str) -> Optional[str]:
+    """A double drop sends one event per treat with the same evidence_id: the stills belong to the main
+    one, which carries the photo, else to the first."""
     with db_connection() as conn:
         r = conn.execute("SELECT event_id FROM events WHERE type = 'treat' AND json_extract(data, '$.evidence_id') = ? "
-                         "ORDER BY ts DESC LIMIT 1", (evidence_id,)).fetchone()
+                         "ORDER BY json_extract(data, '$.image_url') IS NULL, ts LIMIT 1", (evidence_id,)).fetchone()
     return r["event_id"] if r else None
 
 

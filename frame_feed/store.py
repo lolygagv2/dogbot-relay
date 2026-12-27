@@ -70,9 +70,15 @@ def now_iso() -> str:
 
 
 def init_tables() -> None:
-    """Additive only: new tables, nothing existing is touched."""
+    """Additive only: new tables and one new column, nothing existing is touched."""
     with db_connection() as conn:
         conn.executescript(_TABLES)
+        if "label_source" not in {r["name"] for r in conn.execute("PRAGMA table_info(frame_sample)")}:
+            try:
+                conn.execute("ALTER TABLE frame_sample ADD COLUMN label_source TEXT")
+            except sqlite3.OperationalError as e:   # another process added it a moment ago
+                if "duplicate column" not in str(e):
+                    raise
         conn.commit()
 
 
@@ -164,7 +170,8 @@ def _intake(device_id: str, owner: Optional[str], msg: dict, upload: Optional[Pa
         "light_level": _int_or_none(msg.get("light_level")), "ir_mode": _tri(msg.get("ir_mode")),
         "pan_deg": _float_or_none(msg.get("pan_deg")), "tilt_deg": _float_or_none(msg.get("tilt_deg")),
         "camera_id": _text(msg.get("camera_id")), "local_label": _text(msg.get("local_label")),
-        "local_conf": _float_or_none(msg.get("local_conf")), "dog_id": _text(msg.get("dog_id")),
+        "local_conf": _float_or_none(msg.get("local_conf")),
+        "label_source": msg.get("label_source") if msg.get("label_source") in c.LABEL_SOURCES else None, "dog_id": _text(msg.get("dog_id")),
         "detector_model": _text(msg.get("detector_model"), 128), "pose_model": _text(msg.get("pose_model"), 128)}
     photo_id = add_sample(row, raw)
     if photo_id is None:   # a concurrent repeat

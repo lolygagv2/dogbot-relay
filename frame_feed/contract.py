@@ -5,6 +5,9 @@ from __future__ import annotations
 LABEL_SET_VERSION = "ls-1"
 PROMPT_VERSION = "ff-1"
 KIND = "frame_sample"
+# where local_label came from (2026-12-27): the coach pipeline, or a guess from that one frame's keypoints.
+# None: the robot did not say (every frame before this date is pipeline or has no label).
+LABEL_SOURCES = ("pipeline", "frame_guess")
 
 REASONS = ("periodic", "close_call", "random", "cue", "treat", "bark", "tag", "import")
 MODES = ("idle", "silent_guardian", "coach", "mission", "manual")
