@@ -16,8 +16,9 @@ SIGNALS = ("tail_tucked", "tail_wagging", "ears_back", "crouched", "stiff", "hun
 OWNER_WORDS = ("happy", "calm", "sleepy", "playful", "excited", "curious", "begging", "scared", "upset", "angry",
                "sick", "hurt", "tired", "none")
 
+# the robot sends exactly stand, sit, lie, spin (2026-12-26)
 LOCAL_TO_POSTURE = {"sit": "sit", "sitting": "sit", "down": "down", "lie": "down", "lying": "down",
-                    "stand": "stand", "standing": "stand"}
+                    "stand": "stand", "standing": "stand", "spin": "moving"}
 
 NOTE_MAX_CHARS = 120
 ACTION_MAX_CHARS = 40

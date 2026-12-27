@@ -80,7 +80,7 @@ def claude_label(sample_id, posture="sit", model="claude-sonnet-5-6", owner_word
 
 
 def test_a1_three_uploads_one_repeated(ff):
-    ms = [msg(), msg(local_label="lying", local_conf=0.7), msg(local_label="spin", local_conf=0.6)]
+    ms = [msg(), msg(local_label="lying", local_conf=0.7), msg(local_label="rollover", local_conf=0.6)]
     acks = [upload(m) for m in [*ms, ms[0]]]
     assert all(a["ok"] and a["type"] == "photo_upload_ack" and a["kind"] == "frame_sample" for a in acks)
     assert [a["duplicate"] for a in acks] == [False, False, False, True]
@@ -438,15 +438,17 @@ def test_import_and_c5_export(ff, tmp_path):
 @pytest.fixture()
 def feed_robot(ff, robot, monkeypatch):
     """A robot that knows the two new commands."""
-    robot.enabled, robot.refuse = False, None
+    robot.enabled, robot.refuse, robot.delays = False, None, {}
 
     async def answer(m):
         from app.routers import websocket as ws
         cmd, d = m["command"], m.get("data") or {}
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(robot.delays.get(cmd, 0.01))
         ok, result, error = True, {}, None
         if robot.refuse:
             ok, error = False, robot.refuse
+        elif cmd == "set_sleep":
+            result = {"asleep": d["asleep"], "mode": "idle"}
         elif cmd == "set_frame_feed":
             robot.enabled = d["enabled"]
             result = {"frame_feed_enabled": robot.enabled}
@@ -556,3 +558,47 @@ def test_refusals(feed_robot, ff, monkeypatch):
     assert reason_of(go(api.post_enabled, {"enabled": True})) == "feature_disabled"
     assert reason_of(go(api.post_tag_burst, {"tag_text": ""})) == "feature_disabled"
     assert len(feed_robot.sent) == sent
+
+
+def post(robot, path, body, before=None):
+    """The real HTTP route, signed in as the owner, with the robot online."""
+    from app.auth import resolve_actor
+    from app.main import app
+    app.dependency_overrides[resolve_actor] = app_actor
+
+    async def go():
+        robot.connect()
+        if before:
+            before()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://relay") as h:
+            return await h.post("/api/frame-feed" + path, json=body)
+    try:
+        return run(go())
+    finally:
+        app.dependency_overrides.pop(resolve_actor)
+
+
+def test_real_robot_label_strings(ff):
+    assert [store.local_posture(x) for x in ("stand", "sit", "lie", "spin")] == ["stand", "sit", "down", "moving"]
+
+
+@pytest.mark.parametrize("path,body", [("/enabled", {"enabled": True}), ("/tag-burst", {"tag_text": "spin"})])
+@pytest.mark.parametrize("reason", ["feature_disabled", "rate_limited", "invalid_tag_text"])
+def test_robot_refusal_passes_through(feed_robot, path, body, reason):
+    feed_robot.refuse = reason   # command_result {success: false, error: "<reason>"}
+    r = post(feed_robot, path, body)
+    assert r.status_code == 409 and r.json()["detail"]["refused"] is True and r.json()["detail"]["reason"] == reason
+
+
+@pytest.mark.parametrize("body", [{}, *({"enabled": v} for v in (None, 1, 0, "true", "false", [], {}))])
+def test_enabled_must_be_a_json_boolean(feed_robot, body):
+    assert post(feed_robot, "/enabled", body).status_code == 422 and not feed_robot.commands()
+
+
+def test_tag_wait_starts_after_the_wake(feed_robot, monkeypatch):
+    from tests.test_sleep_wake import asleep_now
+    monkeypatch.setattr(c, "FF_TAG_REPLY_TIMEOUT_S", 2.5)
+    feed_robot.delays = {"set_sleep": 1.5, "tag_burst": 2.2}   # 3.7 s in all: more than the reply wait alone
+    r = post(feed_robot, "/tag-burst", {"tag_text": "spin"}, before=lambda: asleep_now(feed_robot))
+    assert r.status_code == 200 and r.json()["frames_saved"] == 3
+    assert feed_robot.commands()[-2:] == ["set_sleep", "tag_burst"]
