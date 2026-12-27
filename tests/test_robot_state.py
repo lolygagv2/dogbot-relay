@@ -663,7 +663,7 @@ def test_no_dog_greeting_speaks_through_the_robot_and_never_borrows_a_dog(robot,
     agent_events._last_spoken.clear()
     out = run(agent_events.handle({"event": "robot_connected", "event_id": "nodog", "device_id": DEV,
                                    "user_id": "user_t1"}))
-    assert out["dog_id"] is None and out["text"].endswith("I'm back on watch.")
+    assert out["dog_id"] is None and "I'm back on watch. So, anything you want" in out["text"]
     assert calls == {"device_command": (DEV, "play_tts")}          # no status / summary / command for any dog
     agent_events._last_spoken.clear()
 

@@ -181,3 +181,36 @@ def test_number_guard_retry_keeps_the_tools(monkeypatch):
     assert out["text_out"] == "She barked a few times." and out["guard"] == ["regenerated"]
     assert calls[0]["tools"] == calls[1]["tools"] == calls[2]["tools"] and calls[0]["system"] == calls[2]["system"]
     assert calls[2]["tool_choice"] == {"type": "none"} and "tool_choice" not in calls[0]
+
+
+@pytest.mark.parametrize("text,logprobs,heard", [
+    ("いや。", [-3.1, -4.5], ""), ("Hallo,", [-3.2], ""), ("Bum!", [-1.31], ""), ("딱딱딱", [-0.5], ""),      # invented from noise
+    ("Did she eat?", [-0.001, -0.0], "Did she eat?"), ("streets", [-0.88, -0.0], "streets"),
+    ("Yes.", None, "Yes.")])                                                          # no confidence sent: keep it
+def test_words_invented_from_noise_are_ignored(monkeypatch, text, logprobs, heard):
+    import httpx
+    from app.config import get_settings
+    from app.voice_agent import stt
+    monkeypatch.setattr(get_settings(), "openai_api_key", "k")
+    body = {"text": text, "logprobs": [{"token": "x", "logprob": p} for p in logprobs] if logprobs else None}
+    real = httpx.AsyncClient
+    monkeypatch.setattr(stt.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)), **kw))
+    assert asyncio.run(stt.transcribe(b"wav")) == heard
+
+
+def test_greeting_ends_with_the_question_and_a_joke(monkeypatch):
+    from app.voice_agent.prompts import GREETING_QUESTION
+    jokes, seen = ["I run on treats I never get.", "Why did the robot nap?", ""], []
+
+    async def speak(intent, data, allow_only=None):
+        seen.append((intent, allow_only))
+        return jokes[len(seen) - 1]
+    monkeypatch.setattr(events, "get_brain", lambda: SimpleNamespace(speak_event=speak))
+    events._recent_jokes.clear()
+    say = lambda: asyncio.run(events._with_question("Good morning!"))   # noqa: E731
+    assert say() == f"Good morning! {GREETING_QUESTION} I run on treats I never get."
+    assert say() == f"Good morning! {GREETING_QUESTION}"      # a joke that asks something is left out
+    assert say() == f"Good morning! {GREETING_QUESTION}"      # no joke could be written
+    assert "I run on treats I never get." in seen[1][0] and seen[0][1] == ""
+    events._recent_jokes.clear()

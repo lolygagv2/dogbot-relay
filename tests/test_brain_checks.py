@@ -40,7 +40,7 @@ def test_persona_has_no_accent_or_dialect_instructions():
     for word in ("austral", "aussie", "arvo", "mate", "g'day", "slang", "dialect", "accent", "british", "american"):
         assert word not in every, word
     assert "warm, dry and brief" in prompts.SYSTEM_PROMPT and "plain, everyday english" in prompts.SYSTEM_PROMPT.lower()
-    assert "one light joke in the start-up greeting only" in prompts.SYSTEM_PROMPT
+    assert "light jokes only when greeting the owner; otherwise no jokes" in prompts.SYSTEM_PROMPT
     assert "joke" in prompts.BOOT_GREETING_INTENT
     for intent in (prompts.SG_REARM_INTENT, prompts.LOW_HOPPER_INTENT):
         assert "joke" not in intent

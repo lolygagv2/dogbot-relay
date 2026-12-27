@@ -7,7 +7,8 @@ within 1000 ms. That is too short to write and record a line, so the greeting is
 (`greeting_prepare`: when the robot goes to sleep, when the selection changes while asleep, when
 the explicit wake is sent, and every PREPARE_EVERY_S for sleeping robots). Same content and
 quiet-hours rule as power-on: the selected dog's name and a recap of its most recent active day (yesterday if it had any), none with no dog
-selected. Not twice: a wake greeting is skipped within GREETING_GAP_S of a power-on greeting sent,
+selected. Both end with GREETING_QUESTION and one more joke, then the robot listens (followup.py).
+Not twice: a wake greeting is skipped within GREETING_GAP_S of a power-on greeting sent,
 and the power-on greeting is skipped within GREETING_GAP_S of a wake greeting sent.
 
 Hooks arrive from the relay at POST /agent/hooks/robot-event (loopback + internal token).
@@ -18,8 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -30,7 +32,8 @@ from app.database import (activity_dates, get_dog_by_id, get_dog_owner, get_user
 from app.services.relay_client import RelayClient, RelayError, RelayRefusal
 from app.voice_agent import followup, tts
 from app.voice_agent.brain import get_brain
-from app.voice_agent.prompts import (BOOT_GREETING_INTENT, BOOT_GREETING_NO_DOG_INTENT, LOW_HOPPER_INTENT,
+from app.voice_agent.prompts import (BOOT_GREETING_INTENT, BOOT_GREETING_NO_DOG_INTENT, CLOSING_JOKE_INTENT,
+                                     CLOSING_JOKE_TOPICS, GREETING_QUESTION, LOW_HOPPER_INTENT,
                                      QUIET_STRETCH_GREETING_INTENT, RECENT_ACTIVITY_GREETING_INTENT,
                                      REPEAT_ACTIVITY_GREETING_INTENT, SG_REARM_INTENT, SUMMARY_STYLE)
 
@@ -52,6 +55,7 @@ _last_spoken: dict[tuple[str, str], float] = {}
 _greeting_sent: dict[tuple[str, str], float] = {}   # (device, "boot" | "wake") -> time the play_tts went out
 _prepared: dict[str, dict] = {}                     # device -> {key, dog_id, text, clip_id, url}
 _preparing: dict[str, "asyncio.Task"] = {}
+_recent_jokes: deque[str] = deque(maxlen=10)
 
 
 def _seen(event_id: str) -> bool:
@@ -279,6 +283,18 @@ async def _greeting_text(user_id: str, named: Optional[dict], now_local: datetim
     return text or f"Good {part}. I'm back on watch with {dog_name}.", days[0]
 
 
+async def _with_question(text: str) -> str:
+    """The greeting, then GREETING_QUESTION, then one more quick joke (left out if none could be written)."""
+    avoid = f"Do not repeat or reword any of these: {' | '.join([text, *_recent_jokes])}. "
+    joke = await get_brain().speak_event(
+        CLOSING_JOKE_INTENT.format(topic=random.choice(CLOSING_JOKE_TOPICS), avoid=avoid), [], allow_only="") or ""
+    if "?" in joke or len(joke.split()) > 25:   # would sound like a second question, or drag on
+        joke = ""
+    if joke:
+        _recent_jokes.append(joke)
+    return f"{text} {GREETING_QUESTION} {joke}".strip()
+
+
 def _record_greeting(dog_id: Optional[str], now_local: datetime, covered: Optional[str], text: str) -> None:
     """Remember which day a spoken greeting recapped (for tomorrow's no-repeat check). Never raises."""
     if not dog_id:
@@ -309,12 +325,14 @@ async def prepare_greeting(user_id: str, device_id: str) -> Optional[dict]:
     async def _build() -> Optional[dict]:
         try:
             text, covered = await _greeting_text(user_id, named, now_local, "woke up from sleep")
+            recap, text = text, await _with_question(text)
             clip_id, url = await tts.synthesize(text, cache_key=f"wake_greeting:{device_id}:{text}")
         except Exception as e:
             logger.warning(f"[AGENT] wake greeting for {device_id} not prepared: {e}")
             return None
         old = _prepared.get(device_id)
-        entry = {"key": key, "dog_id": key[0], "text": text, "clip_id": clip_id, "url": url, "covered": covered}
+        entry = {"key": key, "dog_id": key[0], "text": text, "recap": recap, "clip_id": clip_id,
+                 "url": url, "covered": covered}
         _prepared[device_id] = entry
         if old and old["clip_id"] != clip_id:   # canned clips are never swept: drop the replaced one
             try:
@@ -366,7 +384,7 @@ async def wake_greeting(user_id: str, device_id: str, hook: dict) -> dict:
                           listen_after=followup.start(user_id, device_id))
     if out.get("delivered"):
         _remember_greeting(user_id, entry["dog_id"], device_id, entry["text"], entry.get("covered"))
-        _record_greeting(entry["dog_id"], now_local, entry.get("covered"), entry["text"])
+        _record_greeting(entry["dog_id"], now_local, entry.get("covered"), entry["recap"])
     logger.info(f"[AGENT] robot_woke -> {entry['dog_id']}: play_tts {ms} ms after the wake result"
         f"{' (not prepared ahead)' if late else ''}: {entry['text']!r} delivered={out.get('delivered')}")
     return {"event": "robot_woke", "dog_id": entry["dog_id"], "text": entry["text"], "send_ms": ms, **out}
@@ -450,6 +468,7 @@ async def handle(hook: dict) -> dict:
         named = _selected_dog(user_id, device_id)   # re-read: the owner may have switched dogs meanwhile
         dog_id = (named.get("id") or dog_id) if named else None
         text, covered = await _greeting_text(user_id, named, now_local, "started up")
+        recap, text = text, await _with_question(text)
     elif event == "sg_rearm":
         payload = hook.get("payload") or {}
         if dog_name:
@@ -479,7 +498,7 @@ async def handle(hook: dict) -> dict:
                         device_id or (None if dog_id else robot), listen_after=listen)
         if event == "robot_connected" and out.get("delivered"):
             _remember_greeting(user_id, dog_id, greeting_robot, text, covered)
-            _record_greeting(dog_id, now_local, covered, text)
+            _record_greeting(dog_id, now_local, covered, recap)
     except Exception as e:
         logger.error(f"[AGENT] speech delivery failed: {e}")
         return {"event": event, "text": text, "error": str(e)[:120]}
