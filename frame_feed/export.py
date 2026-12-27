@@ -1,6 +1,7 @@
 """python -m frame_feed.export --set ruler|all --out DIR
 
-Writes images/<sample_id>.jpg and labels.jsonl: one line per sample with its fields and all its labels."""
+Writes images/<sample_id>.jpg and labels.jsonl: one line per sample with its fields, all its labels, and
+session_id, day, label, label_by, label_confidence (frame_feed/counts.py)."""
 from __future__ import annotations
 
 import argparse
@@ -12,10 +13,11 @@ from pathlib import Path
 
 def export(which: str, out: Path) -> int:
     from app.database import db_connection
-    from frame_feed import store
+    from frame_feed import counts, store
     store.init_tables()
     (out / "images").mkdir(parents=True, exist_ok=True)
-    n = 0
+    n, extra = 0, counts.annotated()
+    keys = ("session_id", "day", "label", "label_by", "label_confidence")
     with db_connection() as conn, open(out / "labels.jsonl", "w") as f:
         where = "WHERE in_ruler = 1" if which == "ruler" else ""
         for r in conn.execute(f"SELECT * FROM frame_sample {where} ORDER BY received_at, rowid").fetchall():
@@ -26,7 +28,7 @@ def export(which: str, out: Path) -> int:
             shutil.copyfile(src, out / "images" / src.name)
             labels = conn.execute("SELECT * FROM frame_label WHERE sample_id = ? ORDER BY created_at, rowid",
                                   (r["sample_id"],)).fetchall()
-            f.write(json.dumps({**store.sample_dict(r), "labels": [store.label_dict(x) for x in labels]}) + "\n")
+            f.write(json.dumps({**store.sample_dict(r), **{k: extra[r["sample_id"]][k] for k in keys}, "labels": [store.label_dict(x) for x in labels]}) + "\n")
             n += 1
     return n
 

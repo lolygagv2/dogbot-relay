@@ -16,7 +16,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from app.config import get_settings
 from app.database import db_connection, get_user_dogs
-from frame_feed import contract as c, store
+from frame_feed import contract as c, counts, store
 
 _NO_STORE = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
 _basic = HTTPBasic(auto_error=False)
@@ -294,3 +294,32 @@ def scores(owners: list[str] = Depends(_owners)):
         "th:first-child,td:first-child{text-align:left}h2{margin-top:32px}</style></head><body>"
         "<p><a href='/frame-feed/review?queue=ruler'>Back to review</a></p><h1>Scores on the ruler set</h1>"
         + "".join(parts) + "</body></html>", headers=_NO_STORE)
+
+
+# ---------------------------------------------------------------- counts
+
+
+@router.get("/counts")
+def counts_page(owners: list[str] = Depends(_owners)):
+    """Labeled pictures per pose, dog and day, against the goal for a first training run."""
+    t = counts.tables(owners)
+
+    def table(heads: list[str], rows: list[tuple]) -> str:
+        head = "".join(f"<th>{html.escape(h)}</th>" for h in [*heads, *(counts.TITLES[g] for g in counts.GROUPS)])
+        body = "".join("<tr>" + "".join(f"<td>{html.escape(str(x))}</td>" for x in [*r[:-1], *(counts.cell(r[-1][g]) for g in counts.GROUPS)])
+                       + "</tr>" for r in rows)
+        return f"<div class='wide'><table><tr>{head}</tr>{body}</table></div>"
+    goals = "".join(f"<p><label>{counts.TITLES[g]}: <strong>{t['total'][g][0]}</strong> of {counts.GOAL} "
+                    f"<progress max='{counts.GOAL}' value='{min(t['total'][g][0], counts.GOAL)}'></progress></label></p>"
+                    for g in ("stand", "sit", "lie"))
+    return HTMLResponse(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+        "<title>Frame Feed counts</title><style>body{font:16px system-ui;margin:24px;max-width:1100px;color:#1b1f24}"
+        ".wide{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:right;padding:8px 10px;"
+        "border-bottom:1px solid #d5dae0;white-space:nowrap}th:first-child,td:first-child{text-align:left}"
+        "h2{margin-top:32px}</style></head><body><p><a href='/frame-feed/review?queue=ruler'>Back to review</a></p>"
+        f"<h1>Labeled pictures</h1>{goals}<p>{t['days']} day(s), {t['sessions']} session(s). In brackets: separate "
+        "moments. Pictures from one tag look nearly the same, so moments matter as much as pictures.</p>"
+        "<h2>By dog</h2>" + table(["Dog"], [("All", t["total"]), *t["by_dog"]])
+        + "<h2>By day</h2>" + table(["Day", "Dog"], t["by_day"])
+        + "<p>The dog is the one selected in the app when the picture was taken.</p></body></html>", headers=_NO_STORE)

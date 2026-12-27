@@ -300,7 +300,7 @@ def http(method, path, auth=AUTH, **kw):
 
 
 def test_c1_password_and_flag(ff):
-    paths = ("", "/scores", "/queue?queue=all", "/sample/x", "/image/x", "/burst/x")
+    paths = ("", "/scores", "/counts", "/queue?queue=all", "/sample/x", "/image/x", "/burst/x")
     assert {http("GET", p, auth=None).status_code for p in paths} == {401}
     assert http("GET", "", auth=("morgan", "wrong")).status_code == 401 and http("GET", "").status_code == 200
     assert http("GET", "", headers={"Origin": "https://evil.example"}).status_code == 403
@@ -629,3 +629,37 @@ def test_late_stills_go_to_the_main_event_of_a_double_drop(robot):
     res = run(event_store.ingest_events(evs, device_id=DEV, user_id="user_t1", source="robot"))
     assert res["accepted"] == ["t0", "t1", "t2"]   # same ids inside: still three treats
     assert dog_identity._find_treat_event_for_evidence("e1") == "t1"
+
+
+def test_sessions_counts_and_export_fields(ff, tmp_path):
+    from frame_feed import counts
+    from tests.conftest import BEZIK
+
+    def at(t, **kw):
+        return add(captured_at=f"2026-12-{t}Z", **kw)[0]
+    a = at("27T02:10:00.000")                    # 26 Dec in New York
+    b = at("27T02:39:00.000", burst_id="0" * 8 + "-0000-4000-8000-000000000001", burst_seq=0)
+    b2 = at("27T02:39:00.200", burst_id="0" * 8 + "-0000-4000-8000-000000000001", burst_seq=1)
+    d = at("27T03:09:01.000", dog_id=BEZIK)      # 30 min and 0.8 s later: a new session
+    e = at("27T15:00:00.000", dog_id=None)
+    for sid, posture in ((a, "stand"), (b, "down"), (b2, "down"), (d, "jumping")):
+        claude_label(sid, posture)
+    claude_label(a, "sit", model="claude-haiku-5-5")   # another model's answer is not used
+    with db.db_connection() as conn:
+        store.insert_frame_label(conn, d, "owner", posture="stand", confidence=1.0)
+        conn.commit()
+    got = counts.annotated()
+    assert got[a]["session_id"] == got[b]["session_id"] == got[b2]["session_id"] == f"{DEV}_20261227T021000Z"
+    assert len({got[x]["session_id"] for x in (a, d, e)}) == 3
+    assert (got[a]["day"], got[e]["day"]) == ("2026-12-26", "2026-12-27")
+    assert (got[a]["label"], got[a]["label_by"], got[d]["label"], got[d]["label_by"]) == ("stand", "claude", "stand", "owner")
+    t = counts.tables(["user_t1"])
+    assert (t["total"]["stand"], t["total"]["lie"], t["total"]["waiting"]) == ((2, 2), (2, 1), (1, 1))
+    assert (t["days"], t["sessions"], len(t["by_dog"]), len(t["by_day"])) == (2, 3, 3, 3)
+    assert counts.tables(["someone_else"])["total"]["stand"] == (0, 0)
+    page = http("GET", "/counts")
+    assert page.status_code == 200 and "<strong>2</strong> of 300" in page.text and "2 (1)" in page.text
+    export.export("all", tmp_path / "x")
+    lines = {r["sample_id"]: r for r in map(json.loads, (tmp_path / "x" / "labels.jsonl").read_text().splitlines())}
+    assert lines[b]["session_id"] == got[a]["session_id"] and lines[b]["label"] == "down" and lines[e]["label"] is None
+    assert lines[b]["dog_id"] == ELSA and lines[b]["labels"][0]["source"] == "claude"
