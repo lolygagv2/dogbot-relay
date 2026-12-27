@@ -46,7 +46,10 @@ def media_type_for(path: Path) -> str:
 
 
 def filename_from_url(url: Optional[str]) -> Optional[str]:
-    if not url or not isinstance(url, str) or not url.startswith(DOWNLOAD_PREFIX):
+    if not url or not isinstance(url, str):
+        return None
+    url = url.removeprefix(get_settings().public_base_url.rstrip("/"))   # take_photo answers with the full address
+    if not url.startswith(DOWNLOAD_PREFIX):
         return None
     name = os.path.basename(url[len(DOWNLOAD_PREFIX):])
     return name or None

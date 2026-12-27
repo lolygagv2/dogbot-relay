@@ -236,3 +236,20 @@ def test_sound_alert_validation(temp_db):
     assert event_store.validate_event(sound(label=""))[1] == "sound_alert requires data.label"
     assert event_store.validate_event(sound(confidence="high"))[1]
     assert event_store.validate_event(sound(label="Loud noise"))[0]["data"]["label"] == "loud_noise"
+
+
+def test_full_photo_address_from_the_robot(home, monkeypatch):
+    """take_photo answers with the full address: Claude must get the file, the push one valid link."""
+    from app.services import media_files
+    base = ac.get_settings().public_base_url.rstrip("/")
+    assert media_files.filename_from_url(base + IMG) == media_files.filename_from_url(IMG) == "x.jpg"
+    assert media_files.filename_from_url("https://evil.example" + IMG) is None
+    home.photo = base + IMG
+
+    async def go():
+        await start(home, sg_photo=True)
+        await enter_sg()
+        await settle()
+    asyncio.run(go())
+    assert home.names == ["Elsa"] and home.pushes[0]["image_url"] == base + IMG
+    assert home.pushes[0]["data"]["image_url"] == IMG

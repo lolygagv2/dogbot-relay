@@ -128,7 +128,7 @@ async def sound_check(ev: dict) -> str:
 
 async def _run(device_id: str, dog_id: str, rule: str, kind: str, event_id: str, *, title: str, cooldown_s: int,
                daily_max: Optional[int] = None, image_url: Optional[str] = None, label: Optional[str] = None) -> str:
-    from app.services import push_service, settings_service
+    from app.services import media_files, push_service, settings_service
     owner = get_dog_owner(dog_id)
 
     def log(outcome: str, body: str = "", image: Optional[str] = None) -> str:
@@ -153,6 +153,8 @@ async def _run(device_id: str, dog_id: str, rule: str, kind: str, event_id: str,
                 return log("suppressed_daily_max")
 
         image_url = image_url or await _photo(dog_id, device_id)
+        file = media_files.filename_from_url(image_url)   # the robot may send a full address: keep one form
+        image_url = media_files.DOWNLOAD_PREFIX + file if file else None
         name = (get_dog_by_id(dog_id) or {}).get("name") or "Your dog"
         seen = await describe(image_url, name) if image_url else None
         if not image_url:
