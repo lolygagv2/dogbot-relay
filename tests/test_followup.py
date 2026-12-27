@@ -155,3 +155,29 @@ def test_recap_with_figures_is_rewritten_or_dropped():
     assert say(brain("Twelve barks.", "12 barks."), "") == ""
     assert say(brain("Two days ago she had one long nap."), "two days ago") == "Two days ago she had one long nap."
     assert say(brain("She barked 12 times."), None) == "She barked 12 times."
+
+
+def test_number_guard_retry_keeps_the_tools(monkeypatch):
+    """Opus 5.6 answers 400 if `tools` changes while earlier thinking is sent back."""
+    from app.voice_agent import tools as agent_tools
+    from app.voice_agent.brain import Memory
+    calls = []
+    replies = [("tool_use", [SimpleNamespace(type="tool_use", id="t", name="get_dogs", input={})]),
+               ("end_turn", [SimpleNamespace(type="text", text="She barked 777 times.")]),
+               ("end_turn", [SimpleNamespace(type="text", text="She barked a few times.")])]
+
+    async def create(**kw):
+        calls.append(kw)
+        stop, content = replies[len(calls) - 1]
+        return SimpleNamespace(stop_reason=stop, content=content)
+
+    async def dispatch(ctx, name, args):
+        return {"ok": True}
+    monkeypatch.setattr(agent_tools, "dispatch", dispatch)
+    b = Brain.__new__(Brain)
+    b.model, b.memory = "m", Memory()
+    b.client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    out = asyncio.run(b.respond(user_text="how was she?", ctx=None, memory_key="k"))
+    assert out["text_out"] == "She barked a few times." and out["guard"] == ["regenerated"]
+    assert calls[0]["tools"] == calls[1]["tools"] == calls[2]["tools"] and calls[0]["system"] == calls[2]["system"]
+    assert calls[2]["tool_choice"] == {"type": "none"} and "tool_choice" not in calls[0]

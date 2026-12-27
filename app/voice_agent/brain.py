@@ -132,7 +132,8 @@ class Brain:
         self.memory.add(key, "user", user)
         self.memory.add(key, "assistant", assistant)
 
-    async def _create(self, messages: list[dict], tools: Optional[list[dict]], extra_system: str = "") -> Any:
+    async def _create(self, messages: list[dict], tools: Optional[list[dict]], extra_system: str = "",
+                      no_tool_calls: bool = False) -> Any:
         system = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
         if extra_system:
             system.append({"type": "text", "text": extra_system})
@@ -143,6 +144,8 @@ class Brain:
         )
         if tools:
             kwargs["tools"] = tools
+            if no_tool_calls:   # the tools must still be sent: Opus 5.6 rejects earlier thinking if they change
+                kwargs["tool_choice"] = {"type": "none"}
         return await self.client.beta.messages.create(**kwargs)
 
     @staticmethod
@@ -226,7 +229,7 @@ class Brain:
             messages.append({"role": "assistant", "content": reply or "..."})
             messages.append({"role": "user", "content": "[WIM-Z guard] " + " ".join(note) + " Reply with the corrected spoken sentences only."})
             try:
-                resp2 = await self._create(messages, None, extra)
+                resp2 = await self._create(messages, agent_tools.TOOLS, extra, no_tool_calls=True)
                 reply2 = self._text(resp2)
                 if reply2 and not offending_numbers(reply2, allowed):
                     reply = reply2
