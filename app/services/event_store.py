@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -154,7 +155,9 @@ def validate_event(ev: dict) -> tuple[Optional[dict], Optional[str]]:
             return None, "duration_s out of range"
     data = ev.get("data")
     data = dict(data) if isinstance(data, dict) else {}
-    data = _clean_media(data)
+    # NaN / infinity (e.g. a score averaged over nothing) is stored as null: kept as is, it makes
+    # every later read of the dog's events fail, as it is not valid JSON.
+    data = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in _clean_media(data).items()}
 
     if etype == "bark_episode":
         if duration is None:
